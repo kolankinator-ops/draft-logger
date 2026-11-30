@@ -1704,9 +1704,9 @@
 
 <!-- TIERS -->
 <div class="screen" id="screen-tiers">
-  <div style="font-size:15px;font-weight:600;margin-bottom:6px;">League tier weights</div>
+  <div style="font-size:15px;font-weight:600;margin-bottom:6px;">League tiers</div>
   <div style="font-size:12px;color:var(--muted);margin-bottom:16px;line-height:1.6;">
-    Tier weights scale player impact rankings across leagues. International games use the average weight of both teams' home leagues — good performances from weaker leagues are rewarded more, poor performances from stronger leagues penalised more.
+    A league's tier sets its level: your 1–10 ranks only compare the ten players in one game, so each league's ranks are shifted by its level to put every player on one scale. S stays as it is and each tier below takes another 0.6 off (A −0.6, B −1.2, C −1.8, D −2.4); the −/+ moves a league 0.2 at a time. International games aren't shifted: everyone there was ranked against the world.
   </div>
 
   <div class="card" style="margin-bottom:16px;">
@@ -2690,7 +2690,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.28-b208";
+const BUILD_VERSION = "2026.11.28-b209";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -4326,16 +4326,19 @@ function getTeamHomeLeague(teamCode) {
   return Object.entries(counts).sort((a,b) => b[1]-a[1])[0]?.[0] || null;
 }
 
-// Every game at an international event counts in full, whoever is playing:
-// the event is the level, not the teams in it. Weighting by the teams' home
-// leagues made games against LCK and LPL sides count more than the rest, so a
-// player from a smaller region who stood out against the field was dragged
-// down by the games he lost to the giants.
-const INTL_GAME_WEIGHT = 1.0;
-function getGameWeight(entry) {
-  if (isInternationalGame(entry)) return INTL_GAME_WEIGHT;
-  return getLeagueWeight(entry.league);
-}
+// ── League level ─────────────────────────────────────────────────────────────
+// Your 1–10 ranks compare the ten players in one game, so every game averages
+// 5.5 and a 9 in the LFL reads the same as a 9 in the LCK. A league's tier sets
+// how far its players' ranks shift to sit on one scale with everyone else's:
+// S leagues stay as they are, each tier below takes another 0.6 off (A −0.6,
+// B −1.2, C −1.8, D −2.4), and the ± on the Tiers page moves a league in steps
+// of 0.2. International games aren't shifted at all: every player there was
+// ranked against the world, so a player from a smaller region who stands out at
+// Worlds gets the full credit for it. Every game counts once in the average;
+// the level is a shift, not a weight.
+const LEVEL_SPAN = 4;
+function leagueLevel(league) { return Math.round((getLeagueWeight(league) - 1) * LEVEL_SPAN * 100) / 100; }
+function gameLevel(e) { return !e || isInternationalGame(e) ? 0 : leagueLevel(e.league); }
 
 // ── Tiers screen ──────────────────────────────────────────────────────────────
 function renderTiers() {
@@ -4353,7 +4356,7 @@ function renderTiers() {
     legendEl.innerHTML = Object.entries(TIER_BASES).map(([tier, base]) => `
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px;text-align:center;">
         <div style="font-size:18px;font-weight:800;color:${TIER_COLORS[tier]};">${tier}</div>
-        <div style="font-size:10px;color:var(--muted);">Base ${base.toFixed(2)}</div>
+        <div style="font-size:10px;color:var(--muted);">${base >= 1 ? "±0" : "−" + ((1 - base) * LEVEL_SPAN).toFixed(1)}</div>
       </div>`).join("");
   }
 
@@ -4371,7 +4374,7 @@ function renderTiers() {
     return `
       <div style="margin-bottom:14px;">
         <div style="font-size:12px;font-weight:700;color:${TIER_COLORS[tier]};margin-bottom:6px;letter-spacing:.5px;">
-          ${TIER_LABELS[tier]} · base ${TIER_BASES[tier].toFixed(2)}
+          ${TIER_LABELS[tier]} · ratings ${TIER_BASES[tier] >= 1 ? "±0" : "−" + ((1 - TIER_BASES[tier]) * LEVEL_SPAN).toFixed(1)}
         </div>
         ${leagues.map(({ league, entry }) => {
           const adj      = entry.adjust || 0;
@@ -4384,7 +4387,7 @@ function renderTiers() {
                 <div style="font-size:13px;font-weight:500;">${league}</div>
                 ${fullName ? `<div style="font-size:11px;color:var(--muted);">${fullName}</div>` : ""}
                 <div style="font-size:10px;color:var(--muted);margin-top:2px;">
-                  Final weight: <b style="color:var(--text);">${weight.toFixed(2)}</b>
+                  Ratings: <b style="color:var(--text);">${weight >= 1 ? "±0" : "−" + ((1 - weight) * LEVEL_SPAN).toFixed(2).replace(/0$/, "")}</b>
                   · <span id="tier-leader-${league.replace(/\s+/g,"-")}" style="color:var(--muted);">loading standings…</span>
                 </div>
               </div>
@@ -4395,7 +4398,7 @@ function renderTiers() {
               <div style="display:flex;align-items:center;gap:3px;">
                 <button onclick="adjustLeague('${league.replace(/'/g,"\\'")}', -0.05)"
                   style="width:24px;height:24px;border-radius:4px;border:1px solid var(--border);background:none;color:var(--text);cursor:pointer;font-size:14px;line-height:1;">−</button>
-                <span style="font-size:11px;width:38px;text-align:center;color:${adj>0?"var(--green)":adj<0?"#ff4d5e":"var(--muted)"};">${adj>0?"+":""}${adj.toFixed(2)}</span>
+                <span style="font-size:11px;width:38px;text-align:center;color:${adj>0?"var(--green)":adj<0?"#ff4d5e":"var(--muted)"};">${adj>0?"+":""}${(adj * LEVEL_SPAN).toFixed(1)}</span>
                 <button onclick="adjustLeague('${league.replace(/'/g,"\\'")}', +0.05)"
                   style="width:24px;height:24px;border-radius:4px;border:1px solid var(--border);background:none;color:var(--text);cursor:pointer;font-size:14px;line-height:1;">+</button>
               </div>
@@ -4428,6 +4431,51 @@ function renderTiers() {
 // Two things do: players who have played in more than one league, and games
 // between teams from different leagues. Everything else is within-league and
 // carries no information about the gap.
+// A team's home league from every game it has played (logged and imported),
+// international events left out.
+let _homeAll = null;
+function teamHomeLeagueAll(team) {
+  const k = String(resolveTeam(team) || team || "").toUpperCase();
+  if (!k) return null;
+  const reg = loadTeamRegistry();
+  if (reg[k] && reg[k].league) return resolveLeague(reg[k].league);
+  if (!_homeAll || _homeAll.gk !== _allGamesKey || !_allGamesKey) {
+    const counts = new Map();
+    for (const e of loadAllGameData()) {
+      if (!e.league || isInternationalGame(e)) continue;
+      const L = resolveLeague(e.league);
+      for (const t of [e.blueTeam, e.redTeam]) {
+        const tk = String(resolveTeam(t) || t || "").toUpperCase(); if (!tk) continue;
+        const m = counts.get(tk) || new Map(); m.set(L, (m.get(L) || 0) + 1); counts.set(tk, m);
+      }
+    }
+    const map = new Map();
+    for (const [tk, m] of counts) map.set(tk, [...m.entries()].sort((a, b) => b[1] - a[1])[0][0]);
+    _homeAll = { gk: _allGamesKey, map };
+  }
+  return _homeAll.map.get(k) || null;
+}
+// Your ranks at international events, by the players' home league: the one
+// place you ranked players from different regions against each other. The gap
+// to the best region is that league's level as your eyes saw it.
+function intlLevelsByLeague() {
+  const reviews = loadReviews(), byLg = {};
+  for (const e of ratedGames()) {
+    const r = reviews[e.id];
+    if (!r || !isInternationalGame(e)) continue;
+    for (const side of ["blue", "red"]) {
+      const L = teamHomeLeagueAll(side === "blue" ? e.blueTeam : e.redTeam);
+      if (!L) continue;
+      const d = byLg[L] || (byLg[L] = { s: 0, n: 0, games: new Set() });
+      for (const n of (e.players?.[side] || [])) { const v = Number(r[n]); if (v) { d.s += v; d.n++; d.games.add(e.id); } }
+    }
+  }
+  const rows = Object.entries(byLg).filter(([, d]) => d.n).map(([L, d]) => ({ league: L, avg: d.s / d.n, games: d.games.size }))
+    .sort((a, b) => b.avg - a.avg);
+  const top = rows.length ? rows[0].avg : 0;
+  return rows.map(x => ({ ...x, gap: x.avg - top, tier: leagueLevel(x.league) }));
+}
+
 function suggestTiers() {
   const el = document.getElementById("tier-suggest-results");
   if (!el) return;
@@ -4478,7 +4526,7 @@ function suggestTiers() {
   const intl = entries.filter(e => isInternationalGame(e));
   const intlPairs = {};
   intl.forEach(e => {
-    const bl = getTeamHomeLeague(e.blueTeam), rl = getTeamHomeLeague(e.redTeam);
+    const bl = teamHomeLeagueAll(e.blueTeam), rl = teamHomeLeagueAll(e.redTeam);
     if (!bl || !rl || bl === rl) return;
     const key = [bl, rl].sort().join("|");
     const winnerLeague = e.actualWinner === "blue" ? bl : rl;
@@ -4504,7 +4552,20 @@ function suggestTiers() {
     })
     .sort((x, y) => y.n - x.n);
 
-  if (!playerRows.length && !intlRows.length) {
+  const levels = intlLevelsByLeague();
+  const fmt1 = v => (v > 0.005 ? "+" : v < -0.005 ? "−" : "±") + Math.abs(v).toFixed(2);
+  const levelHtml = levels.length >= 2 ? `
+      <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">
+        YOUR RANKS AT INTERNATIONAL EVENTS, BY REGION</div>` +
+      levels.map(r => `
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) 56px 64px 70px;gap:6px;padding:5px 0;border-bottom:1px solid var(--border);font-size:12px;align-items:baseline;">
+          <b>${r.league}</b>
+          <span style="text-align:right;">${r.avg.toFixed(2)}</span>
+          <span style="text-align:right;font-weight:700;">${r.gap === 0 ? "top" : fmt1(r.gap)}</span>
+          <span style="text-align:right;color:var(--muted);font-size:11px;">tier ${fmt1(r.tier)}</span>
+        </div>`).join("") +
+      `<div style="font-size:11px;color:var(--muted);margin:6px 0 14px;line-height:1.6;">Average rank you gave each region's players in international games (${levels.map(r => `${r.league} ${r.games}g`).join(", ")}), and the gap to the top region beside the level its tier gives it now. One event is a hint; a season of First Stand, MSI and Worlds is evidence.</div>` : "";
+  if (!playerRows.length && !intlRows.length && !levelHtml) {
     el.innerHTML = `<div class="empty">No cross-league bridges found yet. This needs either players
       rated in two different leagues, or international games between teams whose home leagues differ.
       Rating more games in Rate VODs is what builds the first kind.</div>`;
@@ -4512,7 +4573,7 @@ function suggestTiers() {
   }
 
   const fmt = v => (v >= 0 ? "+" : "") + v.toFixed(2);
-  el.innerHTML =
+  el.innerHTML = levelHtml +
     (playerRows.length ? `
       <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">
         PLAYERS RATED IN TWO LEAGUES</div>` +
@@ -4540,7 +4601,7 @@ function suggestTiers() {
     `<p style="font-size:11px;color:var(--muted);margin-top:12px;line-height:1.7;">
        These are the only two signals in your data that span leagues \u2014 everything else compares
        players who have never faced each other. Treat small counts as suggestive: two shared
-       players is a hint, ten is evidence. Adjust the weights below to match what you see here.</p>`;
+       players is a hint, ten is evidence. Adjust the tiers below to match what you see here.</p>`;
 }
 
 function toggleCalibView() {
@@ -7170,7 +7231,7 @@ function teamRatingsData(f) {
         const byRole = t.roles[role] || (t.roles[role] = {});
         const p = byRole[cn] || (byRole[cn] = { name: cn, sum: 0, w: 0, n: 0 });
         const w = ratingAge(e);
-        p.sum += adjustedRank(e.id, pn, ranks[pn]) * w; p.w += w; p.n++;
+        p.sum += (adjustedRank(e.id, pn, ranks[pn]) + gameLevel(e)) * w; p.w += w; p.n++;
       });
       if (isRated) t.rated++;
     }
@@ -7445,16 +7506,19 @@ function playerImpactRating(playerName, leagueFilter, entries, reviews) {
     const e = entryById.get(entryId);
     if (!e) return null;
     if (!profileFilterMatch(e, leagueFilter)) return null;
-    const weight = getGameWeight(e) * ratingAge(e);
-    return { rank, r0, weight, date: e.date, league: e.league, entryId: e.id, isIntl: isInternationalGame(e) };
+    const weight = ratingAge(e);
+    return { rank, r0, level: gameLevel(e), weight, date: e.date, league: e.league, entryId: e.id, isIntl: isInternationalGame(e) };
   }).filter(Boolean);
   if (!ranked.length) return null;
+  // avg: on the one scale across leagues (each game shifted by its league's
+  // level, older seasons counting less). rawAvg: the plain average of your
+  // ranks, which is what compares players inside one event or split.
   const totalWeight = ranked.reduce((s,x) => s + x.weight, 0);
-  const weightedSum = ranked.reduce((s,x) => s + x.rank * x.weight, 0);
+  const weightedSum = ranked.reduce((s,x) => s + (x.rank + x.level) * x.weight, 0);
   const avg    = weightedSum / totalWeight;
   const rawAvg = ranked.reduce((s,x) => s + x.rank, 0) / ranked.length;
   // The same games with no context tags: shown beside the tagged number.
-  const untagged = ranked.reduce((s, x) => s + (x.r0 != null ? x.r0 : x.rank) * x.weight, 0) / totalWeight;
+  const untagged = ranked.reduce((s, x) => s + ((x.r0 != null ? x.r0 : x.rank) + x.level) * x.weight, 0) / totalWeight;
   return { avg, rawAvg, untagged, tagged: ranked.some(x => x.r0 != null && x.r0 !== x.rank), games: ranked.length, ranked };
 }
 
@@ -10584,7 +10648,7 @@ function renderPlayerProfiles() {
   const oneTour = leagueFilter.startsWith("t:") || leagueFilter.startsWith("s:");
   const worstFirst = ((document.getElementById("profile-sort") || {}).value || "best") === "worst";
   // Within one tournament everyone played the same event, so the plain average
-  // ranks them; the league weighting is for comparing across leagues.
+  // ranks them; the league level is for comparing across leagues.
   const score = r => (oneTour ? r.rawAvg : r.avg) || 0;
   let players = [...ratingCache.keys()].sort((a,b) => score(ratingCache.get(b)) - score(ratingCache.get(a)));
   const listed = worstFirst ? [...players].reverse() : players;
@@ -16323,17 +16387,16 @@ function rosterBaseline() {
     for (const [role, s] of Object.entries(lineup)) seenPlayers.set(rosterPid(s.n), { n: s.n, r: role, team: t.key, last: t.games[0].date });
     for (const s of subs) if (!seenPlayers.has(rosterPid(s.n))) seenPlayers.set(rosterPid(s.n), { n: s.n, r: s.r, team: t.key, last: t.games[0].date });
   }
-  // Your ratings by player, every name they've played under, weighted by league
+  // Your ratings by player, every name they've played under, shifted by league level
   // the way the Players page weights them.
   const byId = new Map(entries.map(e => [e.id, e]));
-  const weight = e => getGameWeight(e);
   const acc = new Map();
   for (const [id, ranks] of Object.entries(loadReviews())) {
     const e = byId.get(id);
     if (!e) continue;
-    const w = weight(e) * ratingAge(e);
+    const w = ratingAge(e), lv = gameLevel(e);
     for (const [name, rank] of Object.entries(ranks || {})) {
-      const v = rank ? adjustedRank(id, name, rank) : 0;
+      const v = rank ? adjustedRank(id, name, rank) + lv : 0;
       if (!isFinite(v) || !v) continue;
       const pid = rosterPid(name);
       const a = acc.get(pid) || { s: 0, w: 0, n: 0 };
@@ -33219,10 +33282,11 @@ function _checkCases() {
                closenessDelta(g, { v: 3, why: ["B2"] }, "B2"), closenessDelta({ ...g, date: "2026-10-01" }, { v: 1 }, "A1")],
               [0.5, 0, 0.5, 0, 0, 0, 0]);
   });
-  t("International games count in full, whoever plays", () =>
-    eq([getGameWeight({ league: "Worlds", blueTeam: "GAM", redTeam: "GEN" }), getGameWeight({ league: "MSI", blueTeam: "T1", redTeam: "BLG" }),
-        getGameWeight({ league: "First Stand", blueTeam: "GEN", redTeam: "TSW" }), getGameWeight({ league: "FS" }), getGameWeight({ league: "FST" }),
-        isInternationalGame({ league: "LFL" }), isInternationalGame({ league: "LCS" })], [1, 1, 1, 1, 1, false, false]));
+  t("League level: tiers shift ratings, internationals aren't shifted", () =>
+    eq([gameLevel({ league: "Worlds", blueTeam: "GAM", redTeam: "GEN" }), gameLevel({ league: "MSI" }), gameLevel({ league: "First Stand" }),
+        gameLevel({ league: "FS" }), gameLevel({ league: "FST" }), isInternationalGame({ league: "LFL" }), isInternationalGame({ league: "LCS" }),
+        +(TIER_BASES.S - 1) * LEVEL_SPAN, +((TIER_BASES.A - 1) * LEVEL_SPAN).toFixed(2), +((TIER_BASES.D - 1) * LEVEL_SPAN).toFixed(2)],
+       [0, 0, 0, 0, 0, false, false, 0, -0.6, -2.4]));
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
 }
