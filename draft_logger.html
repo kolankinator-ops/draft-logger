@@ -2690,7 +2690,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.30-b211";
+const BUILD_VERSION = "2026.11.30-b213";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -8966,18 +8966,27 @@ const CONTEXT_TAGS = [
 const TAG_STEP = 0.5, TAG_CAP = 2;
 function loadTags() { try { return JSON.parse(localStorage.getItem(TAGS_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveTags(t) { localStorage.setItem(TAGS_KEY, JSON.stringify(t)); try { requestSync(); } catch (e) {} }
-function tagsAllowed(e) { return !!e && String(e.date || "").slice(0, 10) >= TAGS_FROM; }
+// Tags go on any game, past ones included (for rewatches). TAGS_FROM is where
+// the season's context counts automatically; an older game counts once you've
+// been through it on the Match history panel (a tag or a closeness tap there).
+function tagsAllowed(e) { return !!e; }
+function contextGame(e, closeStore, tags) {
+  if (!e) return false;
+  if (String(e.date || "").slice(0, 10) >= TAGS_FROM) return true;
+  return !!(closeStore || loadCloseness())[e.id] || Object.keys((tags || loadTags())[e.id] || {}).length > 0;
+}
 // How often each player was drafted out: games you tagged him "Drafted out", out
-// of the games you ranked him in where tags apply (2027 on). Kept apart from his
+// of the ranked games you've gone through with context (2027 on, or older games
+// you tagged or set closeness on). Kept apart from his
 // rating and from anyone's draft score; it's a count, nothing more.
 let _dOutCache = null;
 function draftedOutByPlayer() {
-  const key = (localStorage.getItem(TAGS_KEY) || "") + "|" + (localStorage.getItem(REVIEWS_KEY) || "").length + "|" + _allGamesKey;
+  const key = (localStorage.getItem(TAGS_KEY) || "") + "|" + (localStorage.getItem(CLOSE_KEY) || "") + "|" + (localStorage.getItem(REVIEWS_KEY) || "").length + "|" + _allGamesKey;
   if (_dOutCache && _dOutCache.key === key && _allGamesKey) return _dOutCache.map;
-  const tags = loadTags(), reviews = loadReviews(), map = new Map();
+  const tags = loadTags(), reviews = loadReviews(), closeStore = loadCloseness(), map = new Map();
   for (const e of ratedGames()) {
     const r = reviews[e.id];
-    if (!r || !tagsAllowed(e)) continue;
+    if (!r || !contextGame(e, closeStore, tags)) continue;
     for (const [raw, rank] of Object.entries(r)) {
       if (!rank) continue;
       const c = canonPlayer(raw), d = map.get(c) || { out: 0, elig: 0 };
@@ -9063,7 +9072,10 @@ function setCloseness(id, v) {
   const store = loadCloseness();
   const e = loadAllGameData().find(x => x.id === id);
   const cur = closenessOf(e || { id }, store);
-  const next = cur && cur.v === v ? null : v;          // tapping the lit one clears it
+  // Tapping the lit one clears it, unless it only came from the old Log game
+  // form: then the tap confirms it here, where it counts.
+  const legacyOnly = cur && !store[id] && e && String(e.date || "").slice(0, 10) < TAGS_FROM;
+  const next = cur && cur.v === v && !legacyOnly ? null : v;
   if (!next) delete store[id];
   else store[id] = { v: next, why: next >= 4 && cur ? cur.why : [], draft: next >= 4 && cur ? cur.draft : false, at: Date.now() };
   saveCloseness(store);
@@ -9082,7 +9094,7 @@ function toggleCloseWhy(id, name) {
 }
 // What closeness adds to one player's rank in one game.
 function closenessDelta(e, c, name) {
-  if (!e || !c || !tagsAllowed(e)) return 0;
+  if (!e || !c) return 0;
   const win = e.actualWinner;
   if (win !== "blue" && win !== "red") return 0;
   const lose = win === "blue" ? "red" : "blue";
@@ -9099,8 +9111,10 @@ function closenessAdjust(entryId, name) {
     const map = new Map();
     for (const e of loadAllGameData()) {
       if (!store[e.id] && !e.gameCloseness) continue;
-      const c = closenessOf(e, store);
-      if (!c || !tagsAllowed(e)) continue;
+      // An older game's closeness only counts if you set it on the panel; one
+      // left on the entry by the old Log game form stays a note.
+      const c = String(e.date || "").slice(0, 10) >= TAGS_FROM || store[e.id] ? closenessOf(e, store) : null;
+      if (!c) continue;
       const per = {};
       for (const side of ["blue", "red"]) for (const n of (e.players?.[side] || []).slice(0, 5)) { const d = n ? closenessDelta(e, c, n) : 0; if (d) per[n] = d; }
       if (Object.keys(per).length) map.set(e.id, per);
@@ -9126,9 +9140,10 @@ function mhCloseRowHtml(e) {
   if (e.actualWinner !== "blue" && e.actualWinner !== "red") return "";
   const c = closenessOf(e), v = c ? c.v : 0, id = mhJsId(e.id);
   const btns = CLOSE_LABELS.map(([label, icon], i) => `<button onclick="mhSetCloseness('${id}',${i + 1})" class="${v === i + 1 ? "on" : ""}">${icon}<br>${label}</button>`).join("");
-  const counts = tagsAllowed(e);
+  const counts = !c || String(e.date || "").slice(0, 10) >= TAGS_FROM || !!loadCloseness()[e.id];
+  const legacyNote = `<div class="mh-close-note">Set on the Log game form before this panel existed, so it doesn't move ratings. Tap it here to count it.</div>`;
   let more = "";
-  if (v === 1) more = `<div class="mh-close-note">${counts ? "Every player on the winning side gets +0.5." : "Ratings nudges from closeness start with 2027 games."}</div>`;
+  if (v === 1) more = counts ? `<div class="mh-close-note">Every player on the winning side gets +0.5.</div>` : legacyNote;
   else if (v >= 4) {
     // With results hidden, list all ten so the losing side isn't given away;
     // only the losing players you tap count.
@@ -9140,7 +9155,7 @@ function mhCloseRowHtml(e) {
     }).join("");
     more = `<div class="mh-close-note">Reason it was close${spoilersOn() ? " (tap the losing players who kept it close)" : " (tap who kept it close on the losing side; only the losing side counts)"}:</div>
       <div class="tag-row" style="padding-left:0;">${chips}<button class="tag-chip${c.draft ? " on up" : ""}" title="Credits the losing side's coach, not a player" onclick="mhCloseWhy('${id}','__draft')">\u{1F4CB} The draft</button></div>
-      ${counts ? "" : `<div class="mh-close-note">Ratings nudges from closeness start with 2027 games.</div>`}`;
+      ${counts ? "" : legacyNote}`;
   }
   return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">How close was it?</div>
     <div class="mh-draft mh-close">${btns}</div>${more}`;
@@ -10769,7 +10784,7 @@ function renderPlayerProfiles() {
             })()}</div>
             <div style="font-size:11px;color:var(--muted);">${r.games} game${r.games!==1?"s":""} rated${(() => {
               const d = draftedOutByPlayer().get(name);
-              return d && d.elig ? ` \u00B7 <span title="Games you tagged him Drafted out, of his ranked games from 2027 on">drafted out in ${d.out} of ${d.elig}</span>` : "";
+              return d && d.elig ? ` \u00B7 <span title="Games you tagged him Drafted out, of his ranked games from 2027 on and older ones you went through with tags or closeness">drafted out in ${d.out} of ${d.elig}</span>` : "";
             })()}</div>
           </div>
           <div style="text-align:right;margin-right:8px;">
@@ -10871,7 +10886,7 @@ function renderTeamDrafts() {
     // Drafted out, per side: games where you tagged at least one of its players
     // "Drafted out", of its games you ranked (2027 on); and the close losses you
     // put down to the draft. Shown beside the draft score, never inside it.
-    if (tagsAllowed(e) && Object.keys(dReviews[e.id] || {}).length) {
+    if (contextGame(e, dClose, dTags) && Object.keys(dReviews[e.id] || {}).length) {
       const c = dClose[e.id];
       for (const side of ["blue", "red"]) {
         const team = side === "blue" ? e.blueTeam : e.redTeam, k = keyOf(team, e.date); if (!k) continue;
@@ -10924,7 +10939,7 @@ function renderTeamDrafts() {
     return `<div class="td-row">
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
         <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div>
-        ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games from 2027 on; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
+        ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games you've gone through with context; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
       <div class="td-num"><b style="color:${r.my == null ? "var(--muted)" : myColor(r.my)};">${fmtMy(r.my)}</b><span>${r.mine.length ? r.mine.length + "g" : (r.played ? "0 of " + r.played + "g" : "")}</span></div>
       <div class="td-num"><b style="color:${r.mo == null ? "var(--muted)" : moColor(r.mo)};">${fmtMo(r.mo)}</b><span>${r.model.length ? r.model.length + "g" : (edges ? "" : "loading")}</span></div>
     </div>${!r.model.length && edges && r.ids ? (() => {
@@ -16430,6 +16445,7 @@ function rosterBaseline() {
   }
   // Your ratings by player, every name they've played under, shifted by league level
   // the way the Players page weights them.
+  // Kept by role too (the slot he played in that game), for role swaps.
   const byId = new Map(entries.map(e => [e.id, e]));
   const acc = new Map();
   for (const [id, ranks] of Object.entries(loadReviews())) {
@@ -16440,14 +16456,37 @@ function rosterBaseline() {
       const v = rank ? adjustedRank(id, name, rank) + lv : 0;
       if (!isFinite(v) || !v) continue;
       const pid = rosterPid(name);
-      const a = acc.get(pid) || { s: 0, w: 0, n: 0 };
+      const a = acc.get(pid) || { s: 0, w: 0, n: 0, roles: {} };
       a.s += v * w; a.w += w; a.n++;
+      let slot = -1;
+      for (const side of ["blue", "red"]) { const i = (e.players?.[side] || []).indexOf(name); if (i >= 0 && i < 5) slot = i; }
+      if (slot >= 0) { const ro = ROSTER_ROLES[slot], r = a.roles[ro] || (a.roles[ro] = { s: 0, w: 0, n: 0 }); r.s += v * w; r.w += w; r.n++; }
       acc.set(pid, a);
     }
   }
-  const ratings = new Map([...acc].map(([pid, a]) => [pid, { avg: a.s / a.w, n: a.n }]));
+  const ratings = new Map([...acc].map(([pid, a]) => {
+    const byRole = Object.fromEntries(Object.entries(a.roles).map(([ro, r]) => [ro, { avg: r.s / r.w, n: r.n }]));
+    const main = Object.entries(byRole).sort((x, y) => y[1].n - x[1].n)[0];
+    return [pid, { avg: a.s / a.w, n: a.n, byRole, main: main ? main[0] : null }];
+  }));
   _rosterBase = { sig, teams, players: seenPlayers, ratings };
   return _rosterBase;
+}
+
+// A player's rating in the role he's listed in. In his usual role, his rating
+// there. Listed somewhere new (Impact, top to support), his old-role rating
+// stands in at the weight of ROLE_SWAP_GAMES games and each game you rank him in
+// the new role pulls it toward how he actually plays there: no guessed penalty.
+const ROLE_SWAP_GAMES = 3;
+function rosterRatingIn(base, n, role) {
+  const rt = n ? base.ratings.get(rosterPid(n)) : null;
+  if (!rt) return null;
+  if (!role || role === "coach" || !rt.main) return rt;
+  const here = rt.byRole[role];
+  if (rt.main === role || !rt.byRole[rt.main]) return here ? { ...rt, avg: here.avg, n: here.n } : rt;
+  const old = rt.byRole[rt.main], k = here ? here.n : 0;
+  const avg = (old.avg * ROLE_SWAP_GAMES + (here ? here.avg * k : 0)) / (ROLE_SWAP_GAMES + k);
+  return { ...rt, avg, n: k, swap: { from: rt.main, oldAvg: old.avg, games: k } };
 }
 
 // ---- your 2027 rosters ----
@@ -16725,7 +16764,7 @@ function rosterWhatIfOut() {
   const me = teamOf(W.key), league = me.league;
   const lineupOf = k => k === W.key ? ROSTER_ROLES.map(ro => W.names[ro] || null) : ROSTER_ROLES.map(ro => (teamOf(k).lineup[ro] || {}).n || null);
   const nowLineup = ROSTER_ROLES.map(ro => (me.lineup[ro] || {}).n || null);
-  const rate = n => { const x = n ? base.ratings.get(rosterPid(n)) : null; return x ? x.avg : null; };
+  const rate = (n, ro) => { const x = rosterRatingIn(base, n, ro); return x ? x.avg : null; };
   const lab = window.labApi && labApi.ready() && labApi.playerRating ? labApi : null;
   const model = (n, k) => (lab && n ? lab.playerRating(n, k, teamOf(k).league) : null);
   // Everyone starting for a 2027 team, by role: what the percentiles compare against.
@@ -16735,7 +16774,7 @@ function rosterWhatIfOut() {
     if (k === W.key) continue;
     lineupOf(k).forEach((n, i) => {
       const ro = ROSTER_ROLES[i]; if (!n || inWi.has(rosterPid(n))) return;
-      const y = rate(n); if (y != null) (pool.you[ro] = pool.you[ro] || []).push(y);
+      const y = rate(n, ro); if (y != null) (pool.you[ro] = pool.you[ro] || []).push(y);
       const m = model(n, k); if (m != null) (pool.model[ro] = pool.model[ro] || []).push(m);
     });
   }
@@ -16745,7 +16784,7 @@ function rosterWhatIfOut() {
   const roleOfPlayer = n => { const p = base.players.get(rosterPid(n)); return p ? p.r : null; };
 
   // Team totals and ranks: your ratings (needs all five rated) and the model's.
-  const total = (names, adj) => { const v = names.map((n, i) => { const y = rate(n); return y == null ? null : y + ((adj && adj[ROSTER_ROLES[i]]) || 0); }); return v.every(x => x != null) ? v.reduce((a, b) => a + b, 0) : null; };
+  const total = (names, adj) => { const v = names.map((n, i) => { const y = rate(n, ROSTER_ROLES[i]); return y == null ? null : y + ((adj && adj[ROSTER_ROLES[i]]) || 0); }); return v.every(x => x != null) ? v.reduce((a, b) => a + b, 0) : null; };
   const mStr = (names, k) => (lab && names.every(Boolean) ? lab.strengthOf(names, k, teamOf(k).league) : null);
   const others = active.filter(k => k !== W.key);
   const rankOf = (val, list, higher = true) => val == null ? null : 1 + list.filter(x => x != null && (higher ? x > val : x < val)).length;
@@ -16775,19 +16814,21 @@ function rosterWhatIfOut() {
   const rows = ROSTER_ROLES.map((ro, i) => {
     const n = wiNames[i];
     if (!n) return `<div class="ro-wi-row"><span class="ro-role">${ROSTER_ROLE_LABEL[ro]}</span><span style="color:var(--muted);">empty</span><span></span><span></span></div>`;
-    const y = rate(n), a = W.adj[ro] || 0, yv = y == null ? null : y + a, m = model(n, W.key);
+    const y = rate(n, ro), a = W.adj[ro] || 0, yv = y == null ? null : y + a, m = model(n, W.key);
+    const sw = (rosterRatingIn(base, n, ro) || {}).swap;
     const yp = pct(yv, pool.you[ro]), mp = pct(m, pool.model[ro]);
     const tags = [];
     const pl = lgOfPlayer(n);
     if (pl && league && pl !== league) tags.push(`from ${esc(pl)}, less certain`);
     const usual = roleOfPlayer(n);
-    if (usual && usual !== ro) tags.push(`new role (was ${ROSTER_ROLE_LABEL[usual] || usual})`);
+    if (sw) tags.push(`role swap \u00B7 ${sw.oldAvg.toFixed(1)} as ${(ROSTER_ROLE_LABEL[sw.from] || sw.from).toLowerCase()}${sw.games ? `, ${sw.games}g as ${(ROSTER_ROLE_LABEL[ro] || ro).toLowerCase()}` : ""}`);
+    else if (usual && usual !== ro) tags.push(`new role (was ${ROSTER_ROLE_LABEL[usual] || usual})`);
     if (a) tags.push(`adjusted ${a > 0 ? "+" : ""}${a}`);
     if (y == null) tags.push("you haven't rated him");
     if (W.names[ro] && rosterPid(W.names[ro]) !== rosterPid(nowLineup[i] || "")) tags.push(nowLineup[i] ? `instead of ${esc(nowLineup[i])}` : "new");
     return `<div class="ro-wi-row">
       <span class="ro-role">${ROSTER_ROLE_LABEL[ro]}</span>
-      <span style="min-width:0;"><b>${esc(n)}</b>${tags.length ? `<div style="font-size:10.5px;color:${a || (pl && league && pl !== league) || (usual && usual !== ro) ? "var(--yellow)" : "var(--muted)"};">${tags.join(" · ")}</div>` : ""}</span>
+      <span style="min-width:0;"><b>${esc(n)}</b>${tags.length ? `<div style="font-size:10.5px;color:${a || sw || (pl && league && pl !== league) || (usual && usual !== ro) ? "var(--yellow)" : "var(--muted)"};">${tags.join(" · ")}</div>` : ""}</span>
       <span class="ro-wi-num">${yv != null ? `<b style="color:${col(yv)};">${yv.toFixed(1)}</b><i>${yp != null ? "pct " + yp : ""}</i>` : "<i>—</i>"}
         <span style="display:flex;gap:2px;margin-top:2px;"><button class="ro-mini" onclick="rosterWhatIfAdj('${ro}',-0.5)">−</button><button class="ro-mini" onclick="rosterWhatIfAdj('${ro}',0.5)">+</button></span></span>
       <span class="ro-wi-num">${m != null ? `<b>${mp != null ? "pct " + mp : "—"}</b><i>model</i>` : "<i>—</i>"}</span></div>`;
@@ -16834,12 +16875,12 @@ function renderRosters() {
     ? `Rumours and signings: <a href="https://www.sheepesports.com/en/all/transfers/${sheep}" target="_blank" rel="noopener" style="color:var(--blue);">Sheep's ${esc(_rosterLeague)} transfers</a>. `
     : ""}Tap a team's name to rename it, change its league, or mark its spot as rented, sold or empty for ${Y}.</div>`;
 
-  const rating = n => base.ratings.get(rosterPid(n));
+  const rating = (n, ro) => rosterRatingIn(base, n, ro);
   const col = v => v >= 7.5 ? "var(--green)" : v >= 5 ? "var(--yellow)" : "#ff4d5e";
   const badge = st => st === "rumour" ? `<span class="ro-st ro-rumour" title="Rumoured">rumour</span>`
     : st === "confirmed" ? `<span class="ro-st ro-conf" title="Confirmed">✓</span>` : "";
   const allNames = [...base.players.values()].map(p => p.n);
-  const teamTotal = t => { const vals = ROSTER_ROLES.map(ro => t.lineup[ro] && rating(t.lineup[ro].n)).filter(Boolean); return { sum: vals.reduce((a, b) => a + b.avg, 0), n: vals.length }; };
+  const teamTotal = t => { const vals = ROSTER_ROLES.map(ro => t.lineup[ro] && rating(t.lineup[ro].n, ro)).filter(Boolean); return { sum: vals.reduce((a, b) => a + b.avg, 0), n: vals.length, swaps: vals.filter(v => v.swap).length }; };
   const cards = active.filter(k => leagueOf(k) === _rosterLeague).map(k => ({ k, t: team(k) }))
     .map(x => ({ ...x, tot: teamTotal(x.t) })).sort((a, b) => (b.tot.n - a.tot.n) || (b.tot.sum - a.tot.sum));
   const leagueList = [...new Set(Object.keys(counts).concat(Object.values(base.teams).map(t => t.league).filter(Boolean)))].sort();
@@ -16848,16 +16889,18 @@ function renderRosters() {
 
   html += `<div class="ro-grid">` + cards.map(({ k, t, tot }) => {
     const b = t.base || (t.from && base.teams[t.from.key]) || null;
-    const baseTot = b ? (() => { const v = ROSTER_ROLES.map(ro => b.lineup[ro] && rating(b.lineup[ro].n)).filter(Boolean); return v.length === tot.n ? v.reduce((a, x) => a + x.avg, 0) : null; })() : null;
+    const baseTot = b ? (() => { const v = ROSTER_ROLES.map(ro => b.lineup[ro] && rating(b.lineup[ro].n, ro)).filter(Boolean); return v.length === tot.n ? v.reduce((a, x) => a + x.avg, 0) : null; })() : null;
     const delta = baseTot != null && tot.n === 5 ? tot.sum - baseTot : null;
     const row = (role, s) => {
       const editing = _rosterEdit && _rosterEdit.key === k && _rosterEdit.role === role;
       const was = role !== "coach" && b && b.lineup[role] && (!s || rosterPid(b.lineup[role].n) !== rosterPid(s.n)) ? b.lineup[role].n : null;
-      const rt = s && role !== "coach" ? rating(s.n) : null;
+      const rt = s && role !== "coach" ? rating(s.n, role) : null;
       return `<div class="ro-row${editing ? " on" : ""}" onclick="rosterOpenEdit('${esc(k)}','${role}')">
           <span class="ro-role">${ROSTER_ROLE_LABEL[role]}</span>
           <span class="ro-name">${s ? esc(s.n) : `<span style="color:var(--muted);">—</span>`} ${s ? badge(s.st) : ""}
-            ${was ? `<span class="ro-was">was ${esc(was)}</span>` : ""}</span>
+            ${rt && rt.swap ? `<span class="ro-st ro-rumour" title="Rated mostly in another role: his ${(ROSTER_ROLE_LABEL[rt.swap.from] || "").toLowerCase()} rating stands in at the weight of ${ROLE_SWAP_GAMES} games until you rank him here">role swap</span>` : ""}
+            ${was ? `<span class="ro-was">was ${esc(was)}</span>` : ""}
+            ${rt && rt.swap ? `<div class="ro-was" style="margin-left:0;">${rt.swap.oldAvg.toFixed(1)} as ${(ROSTER_ROLE_LABEL[rt.swap.from] || rt.swap.from).toLowerCase()}${rt.swap.games ? ` \u00B7 ${rt.swap.games} game${rt.swap.games === 1 ? "" : "s"} here so far` : " \u00B7 not ranked here yet"}</div>` : ""}</span>
           <span class="ro-rt" style="color:${rt ? col(rt.avg) : "var(--muted)"};">${rt ? rt.avg.toFixed(1) : ""}</span></div>` +
         (editing ? `<div class="ro-edit" onclick="event.stopPropagation()">
           <input id="ro-edit-name" list="ro-names" value="${s ? esc(s.n) : ""}" placeholder="Player name" autocomplete="off" spellcheck="false">
@@ -16889,6 +16932,7 @@ function renderRosters() {
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px;">
         <div style="min-width:0;cursor:pointer;" onclick="rosterOpenTeam('${esc(k)}')"><div style="font-size:15px;font-weight:700;">${esc(nameOf(k))} <span style="font-size:11px;color:var(--muted);font-weight:400;">✎</span></div>${fromNote}</div>
         <div style="text-align:right;flex:none;"><div style="font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;">${tot.n ? tot.sum.toFixed(1) : "—"}<span style="font-size:10px;color:var(--muted);font-weight:400;">${tot.n === 5 ? " /50" : tot.n ? ` (${tot.n} rated)` : ""}</span></div>
+          ${tot.swaps ? `<div style="font-size:10.5px;color:var(--yellow);">leans on ${tot.swaps === 1 ? "a role swap" : tot.swaps + " role swaps"}</div>` : ""}
           ${delta != null && Math.abs(delta) >= 0.05 ? `<div style="font-size:10.5px;color:${delta > 0 ? "var(--green)" : "#ff4d5e"};">${delta > 0 ? "+" : "−"}${Math.abs(delta).toFixed(1)} vs ${P}</div>` : ""}</div></div>
       ${teamPanel}
       ${_rosterWI && _rosterWI.key === k ? `<div class="ro-wi">
@@ -33316,13 +33360,13 @@ function _checkCases() {
     eq([ratingAge({ date: "2027-02-01" }, 2027), ratingAge({ date: "2026-10-01" }, 2027), ratingAge({ date: "2025-05-01" }, 2027), ratingAge({ date: "2026-10-01" }, 2026)], [1, 0.5, 0.25, 1]));
   t("Context tags: half a point each, capped at two", () =>
     eq([tagAdjust(["draftedOut"]), tagAdjust(["draftedOut", "carried"]), tagAdjust(["draftedOut", "weakSide", "starved", "teamThrew", "x"]), tagAdjust(["freeDraft", "freeLane", "gotAll", "carried", "draftedOut"]), tagsAllowed({ date: "2026-11-02" }), tagsAllowed({ date: "2027-01-15" })],
-       [0.5, 0, 2, -1.5, false, true]));
+       [0.5, 0, 2, -1.5, true, true]));
   t("Closeness: a stomp lifts winners, a close game credits who you tap", () => {
     const g = { id: "x", date: "2027-02-01", actualWinner: "blue", players: { blue: ["A1", "A2", "A3", "A4", "A5"], red: ["B1", "B2", "B3", "B4", "B5"] } };
     return eq([closenessDelta(g, { v: 1 }, "A1"), closenessDelta(g, { v: 1 }, "B1"), closenessDelta(g, { v: 4, why: ["B2", "A2"] }, "B2"),
                closenessDelta(g, { v: 4, why: ["B2", "A2"] }, "A2"), closenessDelta(g, { v: 5, why: [], draft: true }, "B1"),
                closenessDelta(g, { v: 3, why: ["B2"] }, "B2"), closenessDelta({ ...g, date: "2026-10-01" }, { v: 1 }, "A1")],
-              [0.5, 0, 0.5, 0, 0, 0, 0]);
+              [0.5, 0, 0.5, 0, 0, 0, 0.5]);
   });
   t("League level: tiers shift ratings, internationals aren't shifted", () =>
     eq([gameLevel({ league: "Worlds", blueTeam: "GAM", redTeam: "GEN" }), gameLevel({ league: "MSI" }), gameLevel({ league: "First Stand" }),
@@ -33340,6 +33384,20 @@ function _checkCases() {
     for (let i = 0; i < 10; i++) { const g = dom("2027-05-1" + i); m.learn(g, m.predict(g)); }
     const g2 = dom("2027-05-20"), lean = m.predict(g2) < m.basePredict(g2, true);
     return eq([x0, x1, before, m.slump < 0, lean, new LAB.PlayerRatings().slumpX({ ...intl })], [1, 0, 0, true, true, 0]);
+  });
+  t("Role swap: old-role rating stands in at a few games' weight, new-role games pull it", () => {
+    const base = { ratings: new Map([[rosterPid("Impact"), { avg: 6.8, n: 40, main: "top", byRole: { top: { avg: 6.8, n: 40 } } }],
+                                     [rosterPid("Flex"), { avg: 6, n: 13, main: "top", byRole: { top: { avg: 6.8, n: 10 }, support: { avg: 4, n: 3 } } }]]) };
+    const a = rosterRatingIn(base, "Impact", "support"), b = rosterRatingIn(base, "Flex", "support"), c = rosterRatingIn(base, "Impact", "top");
+    return eq([+a.avg.toFixed(2), !!a.swap, a.swap.oldAvg, +b.avg.toFixed(2), b.swap.games, +c.avg.toFixed(2), !!c.swap],
+              [6.8, true, 6.8, 5.4, 3, 6.8, false]);
+  });
+  t("Old Log-form closeness on a 2026 game stays a note until set on the panel", () => {
+    const g = { id: "__cl_test", date: "2026-10-01", actualWinner: "blue", gameCloseness: 1, players: { blue: ["A1", "A2", "A3", "A4", "A5"], red: ["B1", "B2", "B3", "B4", "B5"] } };
+    const legacy = String(g.date).slice(0, 10) >= TAGS_FROM || ({})[g.id] ? closenessOf(g, {}) : null;
+    const set = String(g.date).slice(0, 10) >= TAGS_FROM || ({ __cl_test: { v: 1 } })[g.id] ? closenessOf(g, { __cl_test: { v: 1 } }) : null;
+    return eq([legacy, !!set, contextGame({ date: "2026-10-01", id: "nope" }, {}, {}), contextGame({ date: "2027-02-01" }, {}, {}), contextGame({ date: "2026-10-01", id: "q" }, { q: { v: 4 } }, {})],
+              [null, true, false, true, true]);
   });
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
