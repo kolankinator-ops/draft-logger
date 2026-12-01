@@ -1641,6 +1641,8 @@
       <select id="profile-sort" onchange="renderPlayerProfiles()" style="width:auto;padding:6px 10px;">
         <option value="best">Best first</option>
         <option value="worst">Worst first</option>
+        <option value="carry">Most carrying</option>
+        <option value="carried">Most carried</option>
       </select>
     </div>
   </div>
@@ -2690,7 +2692,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.30-b213";
+const BUILD_VERSION = "2026.11.30-b215";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -10651,6 +10653,94 @@ function awardsHtml(filter, reviews, tName) {
   return mvpHtml;
 }
 
+// Carry index and bot lane partners, from your own rankings in the games shown.
+// Carry: how far his rank sits above the average of his ranked teammates in the
+// same games (+2 = two places above his team, on average). Partners: for a bot
+// laner or support, each partner's games together, with both players' averages,
+// and his own average in games with anyone else.
+const CARRY_MIN_GAMES = 3;
+function playerTeamContext(name, r, reviews, entryMap) {
+  let cs = 0, cn = 0;
+  const partners = new Map(), mine = [];
+  for (const x of r.ranked) {
+    const e = entryMap.get(x.entryId); if (!e) continue;
+    let side = null, slot = -1;
+    for (const sd of ["blue", "red"]) { const i = (e.players?.[sd] || []).findIndex(n => canonPlayer(n) === name); if (i >= 0) { side = sd; slot = i; } }
+    if (!side) continue;
+    const rv = reviews[e.id] || {}, team = e.players[side] || [];
+    const mates = team.filter((n, i) => i !== slot && n && rv[n]).map(n => adjustedRank(e.id, n, rv[n]));
+    if (mates.length >= 2) { cs += x.rank - mates.reduce((a, b) => a + b, 0) / mates.length; cn++; }
+    if (slot === 3 || slot === 4) {
+      const praw = team[slot === 3 ? 4 : 3]; if (!praw) continue;
+      const pc = canonPlayer(praw), pr = rv[praw] ? adjustedRank(e.id, praw, rv[praw]) : null;
+      const d = partners.get(pc) || { name: pc, n: 0, me: 0, him: 0, hn: 0 };
+      d.n++; d.me += x.rank; if (pr != null) { d.him += pr; d.hn++; }
+      partners.set(pc, d); mine.push({ p: pc, rank: x.rank });
+    }
+  }
+  const duo = [...partners.values()].sort((a, b) => b.n - a.n).map(d => {
+    const apart = mine.filter(m => m.p !== d.name);
+    return { ...d, meAvg: d.me / d.n, himAvg: d.hn ? d.him / d.hn : null,
+             apartN: apart.length, apartAvg: apart.length ? apart.reduce((a, m) => a + m.rank, 0) / apart.length : null };
+  });
+  return { carry: cn ? cs / cn : null, carryN: cn, duo, slot: null };
+}
+
+// Player form at one event or split (from Mari): each player's average there
+// against (x) his own rating in the rest of that year and (y) the average of
+// his role at the event. Across leagues both sides use the league-level scale;
+// at the event itself the plain average (everyone faced the same field).
+const FORM_MIN_EVENT = 2, FORM_MIN_SEASON = 3;
+function eventFormData(filter, names, reviews, entryMap, roleMap) {
+  const year = (filter.slice(2).split("|")[1] || "").slice(0, 4);
+  const idx = reviewsByPlayer(reviews), rows = [];
+  for (const name of names) {
+    const ev = [], season = [];
+    for (const x of idx.get(name) || []) {
+      const e = entryMap.get(x.entryId); if (!e) continue;
+      if (profileFilterMatch(e, filter)) ev.push({ rank: x.rank, lv: gameLevel(e) });
+      else if (String(e.date || "").slice(0, 4) === year) season.push(x.rank + gameLevel(e));
+    }
+    if (ev.length < FORM_MIN_EVENT) continue;
+    const plain = ev.reduce((a, b) => a + b.rank, 0) / ev.length, levelled = ev.reduce((a, b) => a + b.rank + b.lv, 0) / ev.length;
+    const own = season.length >= FORM_MIN_SEASON ? season.reduce((a, b) => a + b, 0) / season.length : null;
+    rows.push({ name, role: (roleMap[name] || {}).role || "", n: ev.length, plain, vsSelf: own == null ? null : levelled - own, seasonN: season.length });
+  }
+  const byRole = {};
+  for (const r of rows) (byRole[r.role] = byRole[r.role] || []).push(r.plain);
+  for (const r of rows) { const a = byRole[r.role]; r.vsRole = a && a.length >= 2 ? r.plain - a.reduce((x, y) => x + y, 0) / a.length : null; }
+  return rows;
+}
+function eventFormHtml(rows, tName) {
+  if (!rows.length) return "";
+  const pts = rows.filter(r => r.vsSelf != null && r.vsRole != null);
+  const RL = { top: "top", jungle: "jungler", mid: "mid", bottom: "bot", support: "support" };
+  const sgn = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1);
+  let chart = "";
+  if (pts.length) {
+    const W = 320, H = 220, pad = 18, m = Math.max(1, ...pts.map(r => Math.abs(r.vsSelf)), ...pts.map(r => Math.abs(r.vsRole)));
+    const X = v => W / 2 + v / m * (W / 2 - pad), Y = v => H / 2 - v / m * (H / 2 - pad);
+    const col = r => r.vsSelf >= 0 && r.vsRole >= 0 ? "var(--green)" : r.vsSelf < 0 && r.vsRole < 0 ? "#ff4d5e" : "var(--yellow)";
+    chart = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:420px;display:block;margin:4px auto 0;">
+      <line x1="${W / 2}" y1="6" x2="${W / 2}" y2="${H - 6}" stroke="var(--border)"/><line x1="6" y1="${H / 2}" x2="${W - 6}" y2="${H / 2}" stroke="var(--border)"/>
+      <text x="${W - 6}" y="${H / 2 - 5}" text-anchor="end" font-size="9" fill="var(--muted)">above himself \u2192</text>
+      <text x="${W / 2 + 4}" y="12" font-size="9" fill="var(--muted)">\u2191 above his role</text>
+      ${pts.map(r => `<circle cx="${X(r.vsSelf).toFixed(1)}" cy="${Y(r.vsRole).toFixed(1)}" r="5" fill="${col(r)}" fill-opacity=".85" style="cursor:pointer;"
+        onclick="event.stopPropagation();const c=document.getElementById('form-cap');if(c)c.textContent='${r.name.replace(/'/g, "\\'")} \u00B7 ${sgn(r.vsSelf)} vs his season \u00B7 ${sgn(r.vsRole)} vs ${RL[r.role] || "his role"}s here'"><title>${r.name}</title></circle>`).join("")}
+    </svg><div id="form-cap" style="font-size:11.5px;text-align:center;min-height:16px;margin-top:2px;">Tap a dot</div>`;
+  }
+  const list = rows.slice().sort((a, b) => ((b.vsSelf ?? -99) + (b.vsRole ?? 0)) - ((a.vsSelf ?? -99) + (a.vsRole ?? 0))).map(r =>
+    `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;padding:4px 0;border-top:1px solid var(--border);font-size:12px;">
+      <span>${r.name} <span style="color:var(--muted);font-size:10.5px;">${RL[r.role] || ""} \u00B7 ${r.n}g</span></span>
+      <span style="text-align:right;color:${r.vsSelf == null ? "var(--muted)" : r.vsSelf >= 0 ? "var(--green)" : "#ff4d5e"};" title="vs his rating in the rest of the season">${r.vsSelf == null ? "no season yet" : sgn(r.vsSelf) + " self"}</span>
+      <span style="text-align:right;width:62px;color:${r.vsRole == null ? "var(--muted)" : r.vsRole >= 0 ? "var(--green)" : "#ff4d5e"};" title="vs his role's average at this event">${r.vsRole == null ? "\u2014" : sgn(r.vsRole) + " role"}</span></div>`).join("");
+  const missing = rows.length - pts.length;
+  return `<div class="card" style="margin-bottom:12px;"><div class="card-title">Form at ${tName || "this event"}</div>
+    <div style="font-size:11.5px;color:var(--muted);line-height:1.5;">Each player here against his own rating in the rest of the season (left to right) and against his role's average at this event (bottom to top).</div>
+    ${chart}${missing ? `<div style="font-size:11px;color:var(--muted);margin-top:4px;">${missing} player${missing === 1 ? " isn't" : "s aren't"} on the chart: fewer than ${FORM_MIN_SEASON} ranked games elsewhere that season.</div>` : ""}
+    <details style="margin-top:8px;"><summary style="font-size:11px;color:var(--blue);cursor:pointer;">As a list (${rows.length})</summary>${list}</details></div>`;
+}
+
 function renderPlayerProfiles() {
   { const _sc = document.getElementById("players-scope"); if (_sc) _sc.innerHTML = loadingNoteHtml() + scopeBannerHtml(); }
   const entries  = ratedGames().filter(entryInScope);
@@ -10684,11 +10774,19 @@ function renderPlayerProfiles() {
 
   leagueFilter = (document.getElementById("profile-league-filter")||{}).value || "all";
   const oneTour = leagueFilter.startsWith("t:") || leagueFilter.startsWith("s:");
-  const worstFirst = ((document.getElementById("profile-sort") || {}).value || "best") === "worst";
+  const sortBy = (document.getElementById("profile-sort") || {}).value || "best";
+  const worstFirst = sortBy === "worst";
   // Within one tournament everyone played the same event, so the plain average
   // ranks them; the league level is for comparing across leagues.
   const score = r => (oneTour ? r.rawAvg : r.avg) || 0;
+  const entryMap = new Map(entries.map(e => [e.id, e]));
+  const ctx = new Map([...ratingCache].map(([n, r]) => [n, playerTeamContext(n, r, reviews, entryMap)]));
   let players = [...ratingCache.keys()].sort((a,b) => score(ratingCache.get(b)) - score(ratingCache.get(a)));
+  if (sortBy === "carry" || sortBy === "carried") {
+    // Players with too few games to judge go last either way.
+    const c = n => { const x = ctx.get(n); return x && x.carryN >= CARRY_MIN_GAMES ? x.carry : null; };
+    players.sort((a, b) => (c(a) == null) - (c(b) == null) || (sortBy === "carry" ? c(b) - c(a) : c(a) - c(b)));
+  }
   const listed = worstFirst ? [...players].reverse() : players;
 
   if (!players.length) {
@@ -10713,11 +10811,17 @@ function renderPlayerProfiles() {
   // Finals MVP: the same impact ranks, counting only the tournament's last
   // completed best-of-five.
   if (oneTour && !q) { try { mvpHtml += finalsMvpHtml(leagueFilter, reviews); } catch (e) {} }
+  // Form at this event.
+  const formRows = oneTour ? (() => { try { return eventFormData(leagueFilter, [...ratingCache.keys()], reviews, entryMap, roleMap); } catch (e) { return []; } })() : [];
+  const formOf = new Map(formRows.map(r => [r.name, r]));
+  if (oneTour && !q && formRows.length) {
+    const tName = (lsel && lsel.selectedOptions[0] ? lsel.selectedOptions[0].textContent : "").replace(/\s*\(\d+\)$/, "").replace(/^[\s\u00A0\u21B3]+/, "");
+    mvpHtml += eventFormHtml(formRows, tName);
+  }
 
   // Every ranking for one player, newest first: date, event, who they played,
   // what they played and the rank you gave them. Results follow the spoiler
   // setting.
-  const entryMap = new Map(entries.map(e => [e.id, e]));
   const showResults = spoilersOn();
   const allRatingsHtml = (name, r) => {
     const rows = [...r.ranked].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map(x => {
@@ -10785,7 +10889,21 @@ function renderPlayerProfiles() {
             <div style="font-size:11px;color:var(--muted);">${r.games} game${r.games!==1?"s":""} rated${(() => {
               const d = draftedOutByPlayer().get(name);
               return d && d.elig ? ` \u00B7 <span title="Games you tagged him Drafted out, of his ranked games from 2027 on and older ones you went through with tags or closeness">drafted out in ${d.out} of ${d.elig}</span>` : "";
+            })()}${(() => {
+              const c = ctx.get(name);
+              if (!c || c.carryN < CARRY_MIN_GAMES) return "";
+              const v = c.carry, col = v >= 1 ? "var(--green)" : v <= -1 ? "#ff4d5e" : "var(--muted)";
+              return ` \u00B7 <span style="color:${col};" title="How far your rank for him sits above his ranked teammates' average in the same games (${c.carryN} games)">carry ${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}</span>`;
             })()}</div>
+            ${(() => {
+              const f = formOf.get(name);
+              if (!f) return "";
+              const sg = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1), RL = { top: "tops", jungle: "junglers", mid: "mids", bottom: "bots", support: "supports" };
+              const parts = [];
+              if (f.vsSelf != null) parts.push(`<span style="color:${f.vsSelf >= 0 ? "var(--green)" : "#ff4d5e"};">${sg(f.vsSelf)} vs his season</span>`);
+              if (f.vsRole != null) parts.push(`<span style="color:${f.vsRole >= 0 ? "var(--green)" : "#ff4d5e"};">${sg(f.vsRole)} vs ${RL[f.role] || "his role"} here</span>`);
+              return parts.length ? `<div style="font-size:11px;">${parts.join(" \u00B7 ")}</div>` : "";
+            })()}
           </div>
           <div style="text-align:right;margin-right:8px;">
             <div class="profile-overall" style="color:${impactColor(score(r))};">${score(r).toFixed(2)}</div>
@@ -10800,6 +10918,16 @@ function renderPlayerProfiles() {
             ${recentHtml}
           </div>
           ${leagueHtml ? `<div style="margin-top:10px;"><div style="font-size:11px;color:var(--muted);margin-bottom:4px;">By league:</div>${leagueHtml}</div>` : ""}
+          ${(() => {
+            const c = ctx.get(name);
+            if (!c || !c.duo.length) return "";
+            const f = v => v == null ? "\u2014" : v.toFixed(1);
+            return `<div style="margin-top:10px;"><div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Bot lane partners: your averages for both when they played together</div>` +
+              c.duo.slice(0, 5).map(d => `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:5px 0;border-bottom:1px solid var(--border);font-size:12px;">
+                <span>with <b>${d.name}</b> <span style="color:var(--muted);">(${d.n}g)</span></span>
+                <span style="text-align:right;font-variant-numeric:tabular-nums;">${name} <b style="color:${impactColor(d.meAvg)};">${f(d.meAvg)}</b> \u00B7 ${d.name} <b style="color:${d.himAvg == null ? "var(--muted)" : impactColor(d.himAvg)};">${f(d.himAvg)}</b></span>
+                <span style="grid-column:1/-1;font-size:10.5px;color:var(--muted);">${d.apartN ? `${name} with anyone else: ${f(d.apartAvg)} (${d.apartN}g)` : `no games with anyone else`}</span></div>`).join("") + `</div>`;
+          })()}
           ${allRatingsHtml(name, r)}
         </div>
       </div>`;
@@ -33398,6 +33526,26 @@ function _checkCases() {
     const set = String(g.date).slice(0, 10) >= TAGS_FROM || ({ __cl_test: { v: 1 } })[g.id] ? closenessOf(g, { __cl_test: { v: 1 } }) : null;
     return eq([legacy, !!set, contextGame({ date: "2026-10-01", id: "nope" }, {}, {}), contextGame({ date: "2027-02-01" }, {}, {}), contextGame({ date: "2026-10-01", id: "q" }, { q: { v: 4 } }, {})],
               [null, true, false, true, true]);
+  });
+  t("Carry index: his rank against his ranked teammates' average; bot partners split", () => {
+    const P = s => ["T", "J", "M", "B", "S"].map(r => s + r);
+    const e1 = { id: "c1", date: "2026-05-01", players: { blue: P("a"), red: P("b") } }, e2 = { id: "c2", date: "2026-05-02", players: { blue: ["aT", "aJ", "aM", "aB", "xS"], red: P("b") } };
+    const rv = { c1: { aB: 9, aT: 5, aJ: 6, aM: 7, aS: 8 }, c2: { aB: 7, aT: 4, aJ: 4, aM: 4, xS: 3 } };
+    const r = { ranked: [{ entryId: "c1", rank: 9 }, { entryId: "c2", rank: 7 }] };
+    const c = playerTeamContext(canonPlayer("aB"), r, rv, new Map([[e1.id, e1], [e2.id, e2]]));
+    const d = c.duo.find(x => x.n === 1 && x.himAvg === 8);
+    return eq([+c.carry.toFixed(2), c.carryN, c.duo.length, d ? d.apartAvg : null], [+(((9 - 6.5) + (7 - 3.75)) / 2).toFixed(2), 2, 2, 7]);
+  });
+  t("Form at an event: against his own season and his role there", () => {
+    const P = s => ["T", "J", "M", "B", "S"].map(r => s + r);
+    const ents = [], rv = {};
+    const add = (id, date, league, ranks) => { ents.push({ id, date, league, blueTeam: "AAA", redTeam: "BBB", players: { blue: P("fa"), red: P("fb") } }); rv[id] = ranks; };
+    add("f1", "2026-10-20", "Worlds", { faM: 8, fbM: 4 }); add("f2", "2026-10-21", "Worlds", { faM: 6, fbM: 4 });
+    add("f3", "2026-06-01", "LCK", { faM: 9 }); add("f4", "2026-06-02", "LCK", { faM: 9 }); add("f5", "2026-06-03", "LCK", { faM: 9 });
+    const a = canonPlayer("faM"), b = canonPlayer("fbM");
+    const rows = eventFormData("t:Worlds|2026", [a, b], rv, new Map(ents.map(e => [e.id, e])), { [a]: { role: "mid" }, [b]: { role: "mid" } });
+    const ra = rows.find(r => r.name === a), rb = rows.find(r => r.name === b);
+    return eq([ra.plain, +ra.vsSelf.toFixed(2), ra.vsRole, rb.vsSelf, rb.vsRole], [7, +(7 - (9 + gameLevel({ league: "LCK" }))).toFixed(2), 1.5, null, -1.5]);
   });
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
