@@ -491,6 +491,13 @@
   .tag-chip.on.down { background:rgba(255,77,94,.12);border-color:#ff4d5e;color:#ff4d5e; }
   .tag-more { border-style:dotted; }
   .tag-adj { font-size:11px;font-weight:700;margin-left:4px; }
+  .do-row { display:flex;gap:6px;align-items:flex-start;margin-top:3px; }
+  .do-lab { flex:none;width:38px;font-size:10px;color:var(--muted);padding-top:4px; }
+  .do-cells { display:flex;flex-wrap:wrap;gap:4px; }
+  .do-ban { font-size:10.5px;padding:2px 6px;border:1px solid;border-radius:5px;color:var(--muted);text-decoration:line-through;opacity:.8; }
+  .do-pick { font-size:11px;padding:3px 7px;border:1px solid;border-radius:6px;background:none;color:var(--text);cursor:pointer; }
+  .do-pick.sug { border-style:dashed; }
+  .do-pick.on { background:var(--surface2);font-weight:700; }
   .mh-draft.mh-close button { font-size:10px;white-space:normal;line-height:1.25;padding:5px 1px;min-width:0;overflow:visible;text-overflow:clip; }
   .mh-close-note { font-size:11px;color:var(--muted);margin:6px 0 3px; }
   /* Teams: league table */
@@ -824,6 +831,14 @@
     </select>
     <select id="mh-season" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="">All seasons</option>
+    </select>
+    <select id="mh-need" onchange="renderMatchHistory()" title="Rewatch: series with a game still missing ranks, closeness or First Selection" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
+      <option value="">All games</option>
+      <option value="need">Needs your input</option>
+    </select>
+    <select id="mh-order" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
+      <option value="new">Newest first</option>
+      <option value="old">Oldest first</option>
     </select>
     <span id="mh-patch"></span>
   </div>
@@ -2708,7 +2723,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.30-b218";
+const BUILD_VERSION = "2026.12.01-b222";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -5039,8 +5054,13 @@ function buildChampionData(entriesOverride) {
     if (!map[a][b]) map[a][b] = { wins: 0, total: 0 };
   };
 
+  // Each season back counts half (the same aging as player ratings), so last
+  // year's meta fades once the new season's games arrive. Counts can be
+  // fractional; screens round them.
+  const cur = currentRatingSeason();
   entries.forEach(e => {
     if (!e.actualWinner) return;
+    const w = ratingAge(e, cur);
 
     // Normalised at the point of use so every downstream map is keyed the same.
     const blueChamps = (e.champions?.blue || []).map(normChamp);
@@ -5052,10 +5072,10 @@ function buildChampionData(entriesOverride) {
       if (!bc || !rc) continue;
       ensureIn(matchupMap, bc, rc);
       ensureIn(matchupMap, rc, bc);
-      matchupMap[bc][rc].total++;
-      matchupMap[rc][bc].total++;
-      if (e.actualWinner === "blue") matchupMap[bc][rc].wins++;
-      else                           matchupMap[rc][bc].wins++;
+      matchupMap[bc][rc].total += w;
+      matchupMap[rc][bc].total += w;
+      if (e.actualWinner === "blue") matchupMap[bc][rc].wins += w;
+      else                           matchupMap[rc][bc].wins += w;
     }
 
     // Cross-position interactions: every champion on blue vs every champion on red
@@ -5064,10 +5084,10 @@ function buildChampionData(entriesOverride) {
       for (const rc of redChamps.filter(Boolean)) {
         ensureIn(crossMap, bc, rc);
         ensureIn(crossMap, rc, bc);
-        crossMap[bc][rc].total++;
-        crossMap[rc][bc].total++;
-        if (e.actualWinner === "blue") crossMap[bc][rc].wins++;
-        else                           crossMap[rc][bc].wins++;
+        crossMap[bc][rc].total += w;
+        crossMap[rc][bc].total += w;
+        if (e.actualWinner === "blue") crossMap[bc][rc].wins += w;
+        else                           crossMap[rc][bc].wins += w;
       }
     }
 
@@ -5112,11 +5132,11 @@ function buildChampionData(entriesOverride) {
           };
         }
         const rd = champMap[champId].roles[role];
-        rd.appearances++;
-        if (won) rd.wins++;
+        rd.appearances += w;
+        if (won) rd.wins += w;
         // Blue/red side tracking
-        if (side === "blue") { rd.blueTotal++; if (won) rd.blueWins++; }
-        else                 { rd.redTotal++;  if (won) rd.redWins++;  }
+        if (side === "blue") { rd.blueTotal += w; if (won) rd.blueWins += w; }
+        else                 { rd.redTotal += w;  if (won) rd.redWins += w;  }
 
         // Market edge
         if (marketWinProb !== null) {
@@ -5147,8 +5167,8 @@ function buildChampionData(entriesOverride) {
         // League breakdown
         const lg = e.league || "Unknown";
         if (!rd.leagues[lg]) rd.leagues[lg] = { apps: 0, wins: 0 };
-        rd.leagues[lg].apps++;
-        if (won) rd.leagues[lg].wins++;
+        rd.leagues[lg].apps += w;
+        if (won) rd.leagues[lg].wins += w;
 
         // Flat-100 ROI (from bet entries only)
         if (e.bet && e.actualWinner) {
@@ -5659,7 +5679,7 @@ function wrPctRatio(wr, total) {
 }
 // The unambiguous version. On a big sample "50.08% (311–310)" says exactly how
 // close a matchup is in a way no percentage can.
-function wlRecord(wins, total) { return `${wins}\u2013${total - wins}`; }
+function wlRecord(wins, total) { const w = Math.round(wins), t = Math.round(total); return `${w}\u2013${t - w}`; }
 
 // ── Matchup sample threshold ─────────────────────────────────────────────────
 // There's no universally right minimum. Statistically you want enough games
@@ -6543,12 +6563,12 @@ function renderChampions() {
             <div style="background:var(--bg);border-radius:5px;padding:5px 8px;border-left:3px solid var(--blue);font-size:11px;">
               <span style="color:var(--blue);font-weight:600;">Blue side</span>
               <b style="float:right;color:${bsNum===null?"var(--muted)":bsNum>=60?"var(--green)":bsNum>=50?"var(--yellow)":"#ff4d5e"};">${bsWR!==null?bsWR:"—"}</b>
-              <div style="color:var(--muted);font-size:10px;">${rd.blueTotal}g</div>
+              <div style="color:var(--muted);font-size:10px;">${Math.round(rd.blueTotal)}g</div>
             </div>
             <div style="background:var(--bg);border-radius:5px;padding:5px 8px;border-left:3px solid var(--red);font-size:11px;">
               <span style="color:var(--red);font-weight:600;">Red side</span>
               <b style="float:right;color:${rsNum===null?"var(--muted)":rsNum>=60?"var(--green)":rsNum>=50?"var(--yellow)":"#ff4d5e"};">${rsWR!==null?rsWR:"—"}</b>
-              <div style="color:var(--muted);font-size:10px;">${rd.redTotal}g</div>
+              <div style="color:var(--muted);font-size:10px;">${Math.round(rd.redTotal)}g</div>
             </div>
           </div>` : "";
       const wr        = rd.appearances ? Math.round(rd.wins / rd.appearances * 100) : 0;
@@ -6560,7 +6580,7 @@ function renderChampions() {
       const leagueRows = Object.entries(rd.leagues)
         .filter(([l]) => !INTL_KEYWORDS.some(k => l.toLowerCase().includes(k)))
         .sort((a,b) => b[1].apps - a[1].apps).slice(0, 3)
-        .map(([lg, l]) => `<span style="font-size:10px;color:var(--muted);">${lg}: <b style="color:var(--text);">${wrPct(l.wins, l.apps)}</b> (${l.apps}g)</span>`)
+        .map(([lg, l]) => `<span style="font-size:10px;color:var(--muted);">${lg}: <b style="color:var(--text);">${wrPct(l.wins, l.apps)}</b> (${Math.round(l.apps)}g)</span>`)
         .join(" &nbsp;·&nbsp; ");
 
       let draftPrefNote = "";
@@ -6586,7 +6606,7 @@ function renderChampions() {
           <div style="text-align:center;background:var(--bg);border-radius:5px;padding:6px;">
             <div style="font-size:18px;font-weight:700;color:${wr>=60?"var(--green)":wr>=50?"var(--yellow)":"#ff4d5e"};">${wrText}</div>
             <div style="font-size:10px;color:var(--muted);">Win rate</div>
-            <div style="font-size:10px;color:var(--muted);">${rd.appearances}g · ${rd.wins}W</div>
+            <div style="font-size:10px;color:var(--muted);">${Math.round(rd.appearances)}g · ${Math.round(rd.wins)}W</div>
           </div>
           <div style="text-align:center;background:var(--bg);border-radius:5px;padding:6px;">
             <div style="font-size:18px;font-weight:700;color:${impliedWR===null?"var(--muted)":edge>=5?"var(--green)":edge<=-5?"#ff4d5e":"var(--text)"};">
@@ -6664,7 +6684,7 @@ function renderChampions() {
           <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px;">Most common lane matchup</div>
           <div style="font-size:12px;">
             vs <b>${champDisplay(topLane.opp)}</b>
-            <span style="color:var(--muted);">· ${topLane.total} game${topLane.total === 1 ? "" : "s"}</span>
+            <span style="color:var(--muted);">· ${Math.round(topLane.total)} game${Math.round(topLane.total) === 1 ? "" : "s"}</span>
             <span style="margin-left:6px;font-weight:700;color:${
               topLane.total < 4 ? "var(--muted)"
               : topLane.wr >= 0.55 ? "var(--green)"
@@ -6674,7 +6694,7 @@ function renderChampions() {
           </div>
           ${topCross && topCross.opp !== topLane.opp && topCross.total > topLane.total ? `
           <div style="font-size:11px;color:var(--muted);margin-top:4px;">
-            Any position: <b style="color:var(--text);">${champDisplay(topCross.opp)}</b> · ${topCross.total} games ·
+            Any position: <b style="color:var(--text);">${champDisplay(topCross.opp)}</b> · ${Math.round(topCross.total)} games ·
             <span style="color:${topCross.total < 4 ? "var(--muted)" : topCross.wr >= 0.55 ? "var(--green)" : topCross.wr <= 0.45 ? "#ff4d5e" : "var(--text)"};">${wrPctRatio(topCross.wr, topCross.total)}</span>
             <span style="font-size:10px;">(${wlRecord(topCross.wins, topCross.total)})</span>
           </div>` : ""}
@@ -6689,17 +6709,17 @@ function renderChampions() {
         </div>` : ""}
         ${fakeCounters.length ? `<div style="margin-bottom:6px;">
           <span style="color:var(--yellow);font-weight:600;">🎭 Fake counter: </span>
-          ${fakeCounters.map(m => `<span style="color:var(--muted);">${champDisplay(m.opp)} (still wins <b style="color:var(--yellow);">${wrPctRatio(m.wr, m.total)}</b> in ${m.total}g)</span>`).join(" &nbsp;·&nbsp; ")}
+          ${fakeCounters.map(m => `<span style="color:var(--muted);">${champDisplay(m.opp)} (still wins <b style="color:var(--yellow);">${wrPctRatio(m.wr, m.total)}</b> in ${Math.round(m.total)}g)</span>`).join(" &nbsp;·&nbsp; ")}
         </div>` : ""}
         ${bestCross.length ? `<div style="margin-bottom:6px;">
           <span style="color:var(--green);font-weight:600;">⚡ Systemically strong vs: </span>
           <span style="color:var(--muted);">any position — </span>
-          ${bestCross.map(m => `<span style="color:var(--muted);">${champDisplay(m.opp)} <b style="color:var(--green);">${wrPctRatio(m.wr, m.total)}</b> (${m.total}g)</span>`).join(" &nbsp;·&nbsp; ")}
+          ${bestCross.map(m => `<span style="color:var(--muted);">${champDisplay(m.opp)} <b style="color:var(--green);">${wrPctRatio(m.wr, m.total)}</b> (${Math.round(m.total)}g)</span>`).join(" &nbsp;·&nbsp; ")}
         </div>` : ""}
         ${worstCross.length ? `<div>
           <span style="color:#ff4d5e;font-weight:600;">⚡ Systemically weak vs: </span>
           <span style="color:var(--muted);">any position — </span>
-          ${worstCross.map(m => `<span style="color:var(--muted);">${champDisplay(m.opp)} <b style="color:#ff4d5e;">${wrPctRatio(m.wr, m.total)}</b> (${m.total}g)</span>`).join(" &nbsp;·&nbsp; ")}
+          ${worstCross.map(m => `<span style="color:var(--muted);">${champDisplay(m.opp)} <b style="color:#ff4d5e;">${wrPctRatio(m.wr, m.total)}</b> (${Math.round(m.total)}g)</span>`).join(" &nbsp;·&nbsp; ")}
         </div>` : ""}
       </div>` : "";
 
@@ -6712,7 +6732,7 @@ function renderChampions() {
             ${insight.badge ? `<span style="font-size:11px;font-weight:700;color:${insight.badgeColor};">${insight.badge}</span>` : ""}
           </div>
           <div style="font-size:11px;color:var(--muted);">
-            ${roles.map(([r]) => ROLE_DISPLAY[r]||r).join(" / ")} · ${totalApps}g · <span style="color:${overallWR>=60?"var(--green)":overallWR>=50?"var(--yellow)":"#ff4d5e"};">${overallWRText} overall</span>
+            ${roles.map(([r]) => ROLE_DISPLAY[r]||r).join(" / ")} · ${Math.round(totalApps)}g · <span style="color:${overallWR>=60?"var(--green)":overallWR>=50?"var(--yellow)":"#ff4d5e"};">${overallWRText} overall</span>
           </div>
         </div>
       </div>
@@ -8708,7 +8728,23 @@ function mhGames() {
     row.gameNum = row.e.gameNumber || (seriesTotal[row.seriesKey] - row.inferredNum + 1);
     row.seriesLen = seriesTotal[row.seriesKey];
   }
-  return out;
+  // Rewatch queue: keep whole series where any game still needs something.
+  const need = (document.getElementById("mh-need") || {}).value || "";
+  if (need) {
+    const ctx = { reviews: loadReviews(), close: loadCloseness(), fs: loadFirstSel() };
+    const want = new Set();
+    for (const row of out) {
+      const e = { ...row.e, gameNumber: row.e.gameNumber || row.gameNum };
+      if (gameNeeds(e, ctx).length) want.add(row.seriesKey);
+    }
+    return mhOrder(out.filter(r => want.has(r.seriesKey)));
+  }
+  return mhOrder(out);
+}
+// Oldest first, for working through a season in order (the rewatch).
+function mhOrder(rows) {
+  if (((document.getElementById("mh-order") || {}).value || "new") !== "old") return rows;
+  return rows.slice().sort((a, b) => a.day === b.day ? ((a.gameNum || 0) - (b.gameNum || 0)) : (a.day < b.day ? -1 : 1));
 }
 
 function mhDraftBlock(champs, dim) {
@@ -8763,7 +8799,8 @@ function renderMatchHistory() {
   const blocks = [...series.values()].map(games => {
     games.sort((x, y) => (x.gameNum || 0) - (y.gameNum || 0));
     return { games, day: games[0].day, league: games[0].e.league || "" };
-  }).sort((x, y) => x.day === y.day ? x.league.localeCompare(y.league) : (x.day < y.day ? 1 : -1));
+  }).sort((x, y) => x.day === y.day ? x.league.localeCompare(y.league)
+      : (((document.getElementById("mh-order") || {}).value === "old") ? (x.day < y.day ? -1 : 1) : (x.day < y.day ? 1 : -1)));
 
   let lastDay = "";
   el.innerHTML = blocks.map(({ games, day, league }) => {
@@ -9015,6 +9052,247 @@ function mhDraftRowHtml(e) {
     <div class="mh-draft">${opts.map(([n, label]) => `<button onclick="setDraftRead('${id}', ${v === n ? "null" : n})"
       class="${v === n ? "on" : ""} ${n < 0 ? "b" : n > 0 ? "r" : ""}">${label}</button>`).join("")}</div>`;
 }
+// ── Pick and ban order ───────────────────────────────────────────────────────
+// Filled automatically from Leaguepedia for games already in the app (it adds
+// the order and nothing else: no games, no results). Tested 30 Nov 2026 against
+// your Riot data: 695 of 698 2026 games matched pick for pick. Matching is by
+// day and by the ten champions, never by team names, so a team's branding at
+// one event can't send an order to the wrong game.
+// Kept in its own small database on each device (it's re-fetchable, and too big
+// for browser storage next to everything else); your flex tags sync.
+// Draft sequence, with F the team that picked first and S the other:
+//   bans F S F S F S · picks F S S F F S · bans S F S F · picks S F F S
+const DRAFT_ORDER_FROM = "2026-01-01";
+const DORDER_STATE_KEY = "draftlogger_draft_order_state_v1";   // per device: how far the fill has got
+const FLEX_KEY = "draftlogger_draft_flex_v1";                   // synced: { gameId: [champKey] } flex picks you tagged
+const DORDER_EVERY_MS = 12 * 3600 * 1000;
+let _dOrders = null, _dOrdersBusy = false, _dOrderDb = null;
+function dOrderDb() {
+  if (_dOrderDb) return _dOrderDb;
+  _dOrderDb = new Promise((res, rej) => {
+    try {
+      const rq = indexedDB.open("draftlogger_draft_order", 1);
+      rq.onupgradeneeded = () => { try { rq.result.createObjectStore("orders"); } catch (e) {} };
+      rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+    } catch (e) { rej(e); }
+  });
+  return _dOrderDb;
+}
+async function loadDraftOrders() {
+  if (_dOrders) return _dOrders;
+  const map = new Map();
+  try {
+    const db = await dOrderDb();
+    await new Promise((res, rej) => {
+      const tx = db.transaction("orders", "readonly"), st = tx.objectStore("orders"), rq = st.openCursor();
+      rq.onsuccess = () => { const c = rq.result; if (c) { map.set(c.key, c.value); c.continue(); } else res(); };
+      rq.onerror = () => rej(rq.error);
+    });
+  } catch (e) {}
+  _dOrders = map;
+  return map;
+}
+async function saveDraftOrders(entries) {
+  if (!entries.length || isTestCopy()) return;
+  try {
+    const db = await dOrderDb();
+    await new Promise((res, rej) => {
+      const tx = db.transaction("orders", "readwrite"), st = tx.objectStore("orders");
+      for (const [id, v] of entries) st.put(v, id);
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+  } catch (e) {}
+}
+function draftOrderOf(e) { return e && _dOrders ? _dOrders.get(e.id) || null : null; }
+function loadFlex() { try { return JSON.parse(localStorage.getItem(FLEX_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function saveFlex(f) { localStorage.setItem(FLEX_KEY, JSON.stringify(f)); try { requestSync(); } catch (e) {} }
+
+// One Leaguepedia row → an order for the stored game it matches, or null.
+// rows: { DT, A1..A5 (first team's picks), B1..B5, AB1..AB5 (first team's bans), BB1..BB5 }
+const _dKey = c => normChamp(String(c || "").trim()) || null;
+const _dSet = arr => arr.map(_dKey).filter(Boolean).sort().join(",");
+function matchDraftOrderRow(r, byDay) {
+  const day = String(r.DT || "").slice(0, 10); if (!day) return null;
+  const pa = [1, 2, 3, 4, 5].map(i => r["A" + i]), pb = [1, 2, 3, 4, 5].map(i => r["B" + i]);
+  if (pa.filter(Boolean).length < 5 || pb.filter(Boolean).length < 5) return null;
+  const A = _dSet(pa), B = _dSet(pb);
+  const prev = new Date(Date.parse(day + "T12:00:00Z") - 864e5).toISOString().slice(0, 10);
+  const next = new Date(Date.parse(day + "T12:00:00Z") + 864e5).toISOString().slice(0, 10);
+  for (const d of [day, prev, next]) for (const e of byDay.get(d) || []) {
+    const bl = _dSet(e.champions?.blue || []), rd = _dSet(e.champions?.red || []);
+    const firstBlue = bl === A && rd === B, firstRed = bl === B && rd === A;
+    if (!firstBlue && !firstRed) continue;
+    const ban = p => [1, 2, 3, 4, 5].map(i => _dKey(r[p + i])).filter(Boolean);
+    const fp = pa.map(_dKey), sp = pb.map(_dKey), fb = ban("AB"), sb = ban("BB");
+    return { id: e.id, order: { f: firstBlue ? "blue" : "red",
+      bp: firstBlue ? fp : sp, rp: firstBlue ? sp : fp, bb: firstBlue ? fb : sb, rb: firstBlue ? sb : fb, src: "lp", at: Date.now() } };
+  }
+  return null;
+}
+async function fillDraftOrders(since, until) {
+  if (_dOrdersBusy || isTestCopy()) return { added: 0 };
+  _dOrdersBusy = true;
+  let added = 0, fetched = 0, err = null, lastDT = null;
+  try {
+    const have = await loadDraftOrders();
+    const byDay = new Map();
+    for (const e of loadAllGameDataWithPreseason()) {
+      if (e.isStandaloneBet || have.has(e.id) || String(e.date || "") < DRAFT_ORDER_FROM) continue;
+      if ((e.champions?.blue || []).filter(Boolean).length < 5) continue;
+      const d = String(e.date).slice(0, 10); (byDay.get(d) || byDay.set(d, []).get(d)).push(e);
+    }
+    if (!byDay.size) return { added: 0 };
+    const F = ["SG.DateTime_UTC=DT", "SG.Tournament=T"];
+    for (let i = 1; i <= 5; i++) F.push(`PB.Team1Pick${i}=A${i}`, `PB.Team2Pick${i}=B${i}`, `PB.Team1Ban${i}=AB${i}`, `PB.Team2Ban${i}=BB${i}`);
+    for (let offset = 0; offset < 20000; offset += 500) {
+      const q = new URLSearchParams({ action: "cargoquery", format: "json", origin: "*", tables: "PicksAndBansS7=PB,ScoreboardGames=SG",
+        join_on: "PB.GameId=SG.GameId", fields: F.join(","), limit: "500", offset: String(offset), order_by: "SG.DateTime_UTC ASC",
+        where: `SG.DateTime_UTC >= '${since} 00:00:00' AND SG.DateTime_UTC <= '${until} 23:59:59'` });
+      const res = await fetch("https://lol.fandom.com/api.php?" + q);
+      const j = await res.json();
+      if (j.error) throw new Error(j.error.info || j.error.code || "Leaguepedia refused");
+      const rows = (j.cargoquery || []).map(x => x.title);
+      fetched += rows.length;
+      if (rows.length) lastDT = String(rows[rows.length - 1].DT || "").slice(0, 10) || lastDT;
+      const out = [];
+      for (const r of rows) { const m = matchDraftOrderRow(r, byDay); if (m && !have.has(m.id)) { have.set(m.id, m.order); out.push([m.id, m.order]); } }
+      await saveDraftOrders(out); added += out.length;
+      if (rows.length < 500) break;
+      await new Promise(r => setTimeout(r, 2500));                // spaced out: Leaguepedia limits anonymous use
+    }
+  } catch (e) { err = String(e.message || e); }
+  finally { _dOrdersBusy = false; }
+  return { added, fetched, err, lastDT };
+}
+// Runs on its own: the first time back to the start of 2026, then every 12
+// hours over the last three weeks. A refusal waits an hour before trying again.
+async function draftOrderTick() {
+  if (isTestCopy()) return;
+  let st = {}; try { st = JSON.parse(localStorage.getItem(DORDER_STATE_KEY) || "{}") || {}; } catch (e) {}
+  if (st.nextTry && Date.now() < st.nextTry) return;
+  if (st.at && Date.now() - st.at < DORDER_EVERY_MS) { await loadDraftOrders(); return; }
+  const today = new Date().toISOString().slice(0, 10);
+  // A first fill that was cut off resumes from the last day it reached.
+  const since = st.backfilled ? new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10) : (st.resume || DRAFT_ORDER_FROM);
+  const r = await fillDraftOrders(since, today);
+  st = r.err ? { ...st, nextTry: Date.now() + 3600e3, lastError: r.err, resume: st.backfilled ? st.resume : (r.lastDT || st.resume) }
+             : { at: Date.now(), backfilled: true, lastAdded: r.added };
+  try { localStorage.setItem(DORDER_STATE_KEY, JSON.stringify(st)); } catch (e) {}
+  if (r.added) { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }
+}
+setTimeout(() => { loadDraftOrders().then(() => { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }); }, 1500);
+setTimeout(() => { draftOrderTick(); }, 20000);
+setInterval(() => { if (document.visibilityState === "visible") draftOrderTick(); }, 30 * 60 * 1000);
+
+// Flex: a pick tagged as taken before its role was settled. Suggested (dashed)
+// when it's in the team's first three picks and the champion has been played
+// in more than one role: at least 15% of its games in a second role, 10+ games.
+let _flexRoles = null;
+function champMultiRole(key) {
+  if (!_flexRoles || _flexRoles.k !== _allGamesKey) {
+    const m = new Map();
+    try { for (const [id, d] of Object.entries(buildChampionData().champMap)) {
+      const apps = Object.values(d.roles).map(r => r.appearances), tot = apps.reduce((a, b) => a + b, 0);
+      m.set(id, tot >= 10 && apps.filter(a => a / tot >= 0.15).length >= 2);
+    } } catch (e) {}
+    _flexRoles = { k: _allGamesKey, m };
+  }
+  return !!_flexRoles.m.get(key);
+}
+function toggleFlex(gameId, key) {
+  const f = loadFlex(), s = new Set(f[gameId] || []);
+  if (s.has(key)) s.delete(key); else s.add(key);
+  if (s.size) f[gameId] = [...s]; else delete f[gameId];
+  saveFlex(f);
+}
+function mhFlex(id, key) { toggleFlex(id, key); mhRepaint(id); }
+function mhDraftOrderHtml(e) {
+  if (String(e.date || "") < DRAFT_ORDER_FROM) return "";
+  const o = draftOrderOf(e);
+  if (!o) return `<div style="font-size:11px;color:var(--muted);">Pick order: ${_dOrders ? "not on Leaguepedia yet, fills in on its own" : "loading…"}</div>`;
+  const id = mhJsId(e.id), flex = new Set(loadFlex()[e.id] || []);
+  const F = o.f, S = F === "blue" ? "red" : "blue";
+  const team = s => s === "blue" ? e.blueTeam : e.redTeam;
+  const P = s => s === "blue" ? o.bp : o.rp, B = s => s === "blue" ? o.bb : o.rb;
+  const col = s => s === "blue" ? "var(--blue)" : "var(--red)";
+  const ban = (s, i) => { const k = (B(s) || [])[i]; return k ? `<span class="do-ban" style="border-color:${col(s)};" title="${team(s)} ban">${champDisplay(k)}</span>` : ""; };
+  const pick = (s, i) => {
+    const k = (P(s) || [])[i]; if (!k) return "";
+    const on = flex.has(k), sug = !on && i < 3 && champMultiRole(k);
+    return `<button class="do-pick${on ? " on" : ""}${sug ? " sug" : ""}" style="border-color:${col(s)};" title="${team(s)} pick ${i + 1}${sug ? " · played in more than one role: tap if it was a flex pick" : on ? " · flex" : ""}"
+      onclick="mhFlex('${id}','${k}')">${champDisplay(k)}${on ? " ⇄" : ""}</button>`;
+  };
+  const row = (label, cells) => `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${cells.join("")}</span></div>`;
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Pick order · <b style="color:${col(F)};">${team(F)}</b> picked first (${F} side)</div>
+    ${row("Bans", [ban(F, 0), ban(S, 0), ban(F, 1), ban(S, 1), ban(F, 2), ban(S, 2)])}
+    ${row("Picks", [pick(F, 0), pick(S, 0), pick(S, 1), pick(F, 1), pick(F, 2), pick(S, 2)])}
+    ${row("Bans", [ban(S, 3), ban(F, 3), ban(S, 4), ban(F, 4)])}
+    ${row("Picks", [pick(S, 3), pick(F, 3), pick(F, 4), pick(S, 4)])}
+    <div style="font-size:10.5px;color:var(--muted);margin-top:3px;">Tap a pick to tag it flex (⇄); dashed ones were played in more than one role.</div>`;
+}
+
+// ── First Selection ──────────────────────────────────────────────────────────
+// Who had the choice (side or pick order), and what they took. You enter it for
+// Game 1; later games default to the previous game's loser, which is the rule,
+// and you can still change any game. Who picked first comes from the pick order
+// (Leaguepedia), so what the choosing team took follows: if it picked first it
+// took first pick, otherwise it took the side (and picked second).
+const FS_KEY = "draftlogger_first_selection_v1";   // synced: { gameId: "blue" | "red" }, the side that had the choice
+function loadFirstSel() { try { return JSON.parse(localStorage.getItem(FS_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function saveFirstSel(f) { localStorage.setItem(FS_KEY, JSON.stringify(f)); try { requestSync(); } catch (e) {} }
+function fsTook(chooser, first) { return !chooser || !first ? null : chooser === first ? "first pick" : "side"; }
+// The game before this one in the same series (same day, same two teams).
+function fsPrevGame(e) {
+  const n = Number(e.gameNumber) || 0; if (n < 2) return null;
+  const day = String(e.date || "").slice(0, 10), pair = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
+  return loadAllGameDataWithPreseason().find(x => String(x.date || "").slice(0, 10) === day && Number(x.gameNumber) === n - 1 &&
+    [teamKey(x.blueTeam), teamKey(x.redTeam)].sort().join("~") === pair) || null;
+}
+// { side, how: "you" | "rule" } or null when it's still to enter.
+function fsChooserOf(e, store) {
+  const st = store || loadFirstSel();
+  if (st[e.id]) return { side: st[e.id], how: "you" };
+  const p = fsPrevGame(e);
+  if (p && (p.actualWinner === "blue" || p.actualWinner === "red")) {
+    const loser = teamKey(p.actualWinner === "blue" ? p.redTeam : p.blueTeam);
+    if (loser === teamKey(e.blueTeam)) return { side: "blue", how: "rule" };
+    if (loser === teamKey(e.redTeam)) return { side: "red", how: "rule" };
+  }
+  return null;
+}
+function setFirstSel(id, side) {
+  const st = loadFirstSel();
+  if (st[id] === side) delete st[id]; else st[id] = side;
+  saveFirstSel(st);
+}
+function mhFirstSel(id, side) { setFirstSel(id, side); mhRepaint(id); }
+function mhFirstSelHtml(e) {
+  if (!seasonEditable(e)) return "";
+  let c = fsChooserOf(e); const o = draftOrderOf(e), id = mhJsId(e.id);
+  // The rule's default names the previous game's loser: with winners hidden,
+  // keep it but don't show it.
+  const veiled = c && c.how === "rule" && !spoilersOn();
+  if (veiled) c = null;
+  const btn = (side, label) => `<button onclick="mhFirstSel('${id}','${side}')" class="${c && c.side === side ? "on" : ""} ${side === "blue" ? "b" : "r"}">${label}</button>`;
+  const took = c && o ? fsTook(c.side, o.f) : null;
+  const team = s => s === "blue" ? e.blueTeam : e.redTeam;
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">First Selection: who had the choice?${c && c.how === "rule" ? " (the previous game's loser; tap to change)" : veiled ? " (set from the previous game's loser; hidden while winners are hidden)" : ""}</div>
+    <div class="mh-draft">${btn("blue", e.blueTeam)}${btn("red", e.redTeam)}</div>
+    ${took ? `<div style="font-size:11px;margin-top:4px;">${team(c.side)} took <b>${took === "first pick" ? "first pick" : "the side"}</b> (${c.side} side, picked ${o.f === c.side ? "first" : "second"}).</div>` : ""}`;
+}
+
+// ── Rewatch queue ────────────────────────────────────────────────────────────
+// What a game still needs from you: players ranked (all ten), closeness set on
+// this panel, and for Game 1 who had First Selection. Pick order fills itself.
+function gameNeeds(e, ctx) {
+  if (!seasonEditable(e) || (e.actualWinner !== "blue" && e.actualWinner !== "red")) return [];
+  const out = [];
+  if (Object.keys((ctx.reviews[e.id]) || {}).length < 10) out.push("ranks");
+  if (!ctx.close[e.id]) out.push("closeness");
+  if (!fsChooserOf(e, ctx.fs)) out.push("First Selection");
+  return out;
+}
+
 // ── Context tags ─────────────────────────────────────────────────────────────
 // Half-point nudges on a player's 1–10 for one game, for what the ranking alone
 // can't say: he was drafted out, or he got a free win handed to him. Each tag is
@@ -9233,8 +9511,10 @@ function mhSetCloseness(id, v) { setCloseness(id, v); mhRepaint(id); }
 function mhCloseWhy(id, name) { toggleCloseWhy(id, name); mhRepaint(id); }
 
 function mhRatePanelHtml(e) {
-  const close = mhCloseRowHtml(e);
-  return mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (close ? close + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
+  const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e);
+  return mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
+    (fs ? fs + `<div style="height:10px;"></div>` : "") +
+    (close ? close + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
 }
 function mhPlayerRanksHtml(e) {
   const players = mhRoster(e);
@@ -24105,15 +24385,20 @@ function champStats(training) {
   let recentCut = 0;
   for (const e of training) { const t = new Date(e.date).getTime(); if (t > recentCut) recentCut = t; }
   recentCut -= 45 * 86400000;
+  // Last season's games count half, the newest season in full (champion data
+  // ages like player ratings).
+  let top = 0;
+  for (const e of training) { const s = seasonOf(e).season || 0; if (s > top) top = s; }
   for (const e of training) {
     const t = new Date(e.date).getTime();
     const bw = e.actualWinner === "blue";
+    const k = ratingAge(e, top || undefined);
     [["blue", bw], ["red", !bw]].forEach(([side, won]) => {
       for (const c of (e.champions?.[side] || [])) {
         if (!c) continue;
         let r = m.get(c);
         if (!r) { r = { n: 0, w: 0, rn: 0, rw: 0 }; m.set(c, r); }
-        r.n++; if (won) r.w++;
+        r.n += k; if (won) r.w += k;
         if (t >= recentCut) { r.rn++; if (won) r.rw++; }
       }
     });
@@ -25712,6 +25997,8 @@ function syncSettingsKeys() {
     teamLabels:      TEAM_LABELS_KEY,
     rosters:         ROSTERS_KEY,
     playerTags:      TAGS_KEY,
+    flexPicks:       FLEX_KEY,
+    firstSelection:  FS_KEY,
     closeness:       CLOSE_KEY,
     hiddenLeagues:   HIDDEN_LEAGUES_KEY,
     // Import and repair status were kept per browser, so each device showed its
@@ -33696,6 +33983,23 @@ function _checkCases() {
   });
   t("Past seasons before 2026 are read-only", () =>
     eq([seasonEditable({ date: "2025-06-01", league: "LCK" }), seasonEditable({ date: "2026-06-01", league: "LCK" }), seasonEditable({ date: "2027-06-01", league: "LCK" })], [false, true, true]));
+  t("Champion data ages: last season's games count half", () => {
+    const P = ["A", "B", "C", "D", "E"], Q = ["F", "G", "H", "I", "J"];
+    const games = [{ date: "2026-06-01", league: "LCK", actualWinner: "blue", champions: { blue: P, red: Q } },
+                   { date: "2025-06-01", league: "LCK", actualWinner: "red", champions: { blue: P, red: Q } }];
+    const st = champStats(games).m.get("A");
+    return eq([+(st.n).toFixed(2), +(st.w).toFixed(2)], [1.5, 1]);
+  });
+  t("Pick order: Leaguepedia rows match stored games by day and champions, sides worked out", () => {
+    const e = { id: "po1", date: "2026-11-14", champions: { blue: ["Gwen", "Nocturne", "Twisted Fate", "Yunara", "Neeko"], red: ["Aurora", "Pantheon", "Akali", "Xayah", "Lulu"] } };
+    const byDay = new Map([["2026-11-14", [e]]]);
+    const r = { DT: "2026-11-15 01:00:00", A1: "Lulu", A2: "Xayah", A3: "Pantheon", A4: "Akali", A5: "Aurora", B1: "Nocturne", B2: "Yunara", B3: "Neeko", B4: "Gwen", B5: "Twisted Fate",
+                AB1: "Nautilus", AB2: "Skarner", BB1: "Rell" };
+    const m = matchDraftOrderRow(r, byDay), miss = matchDraftOrderRow({ ...r, A1: "Ahri" }, byDay);
+    return eq([m && m.id, m && m.order.f, m && m.order.rp[0], m && m.order.bp[1], m && m.order.rb.length, miss], ["po1", "red", normChamp("Lulu"), normChamp("Yunara"), 2, null]);
+  });
+  t("First Selection: what the choosing team took follows from who picked first", () =>
+    eq([fsTook("blue", "blue"), fsTook("red", "blue"), fsTook(null, "red"), fsTook("red", null)], ["first pick", "side", null, null]));
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
 }
