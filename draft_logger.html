@@ -821,7 +821,7 @@
   <div id="mh-scope" style="margin-bottom:8px;"></div>
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
     <select id="mh-league" onchange="mhPickLeague(this.value)" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;max-width:150px;"><option value="">All leagues</option></select>
-    <input type="text" id="mh-search" placeholder="Team, champion or league…" oninput="queueMatchHistory()" style="flex:1;min-width:150px;font-size:13px;padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);">
+    <input type="text" id="mh-search" placeholder="Team, champion, event or date…" oninput="queueMatchHistory()" style="flex:1;min-width:150px;font-size:13px;padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);">
     <select id="mh-range" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="7">7 days</option>
       <option value="14">14 days</option>
@@ -829,6 +829,7 @@
       <option value="90">90 days</option>
       <option value="0">All time</option>
     </select>
+    <input type="date" id="mh-from" onchange="renderMatchHistory()" title="Show games from this day on" style="display:none;font-size:12px;padding:5px 8px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
     <select id="mh-season" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="">All seasons</option>
     </select>
@@ -2723,7 +2724,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b225";
+const BUILD_VERSION = "2026.12.01-b227";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -8692,11 +8693,11 @@ function mhGames() {
     ssel.innerHTML = `<option value="">All seasons</option>` + ys.map(y => `<option value="${y}"${String(y) === cur ? " selected" : ""}>${y}${y < FIRST_EDITABLE_SEASON ? " (read-only)" : ""}</option>`).join("");
   }
   const seasonPick = Number((ssel || {}).value || 0);
-  const days = parseInt((document.getElementById("mh-range") || {}).value || "30", 10);
-  const cutoff = days ? localDateStr(new Date(Date.now() - days * 86400000)) : "";
+  const cutoff = mhRangeCutoff(seasonPick);
   let q = ((document.getElementById("mh-search") || {}).value || "").trim().toLowerCase();
   const lg = mhLeague();
   if (lg && q === lg.toLowerCase()) q = "";          // the league's own name, already applied
+  const qp = q ? mhParseQuery(q) : null;
   const out = [], noDraft = [];
   for (const e of loadAllGameDataWithPreseason()) {
     // A game with no known winner is still a game: it's listed (marked ?) so
@@ -8714,11 +8715,14 @@ function mhGames() {
     // No draft: shown only when it fills a gap in a series that's otherwise
     // here, so a missed game 2 isn't invisible because Riot's feed had no picks.
     if (!bc.length && !rc.length) { if (e.gameNumber) noDraft.push({ e, day, bc, rc }); continue; }
-    if (q) {
-      const hay = [e.blueTeam, e.redTeam, e.league,
-                   ...bc.map(champDisplay), ...rc.map(champDisplay)]
-        .filter(Boolean).join(" ").toLowerCase();
-      if (!hay.includes(q)) continue;
+    if (qp) {
+      if (qp.dates.some(f => !f(day))) continue;
+      if (qp.words.length) {
+        const hay = [e.blueTeam, e.redTeam, e.league, resolveLeague(e.league || ""), e.eventContext, day.slice(0, 4),
+                     ...bc.map(champDisplay), ...rc.map(champDisplay)]
+          .filter(Boolean).join(" ").toLowerCase();
+        if (qp.words.some(w => !hay.includes(w))) continue;
+      }
     }
     out.push({ e, day, bc, rc });
   }
@@ -8763,6 +8767,84 @@ function mhGames() {
   }
   return mhOrder(out);
 }
+// The date menu: rolling windows, the start of each international event of the
+// season shown (the newest season under All seasons), or a day you pick. The
+// menu, the order and the day are remembered on this device.
+const MH_VIEW_KEY = "draftlogger_mh_view_v1";
+const MH_EVENTS = ["First Stand", "MSI", "Esports World Cup", "Worlds"];
+let _mhViewRestored = false, _mhEvCache = null;
+function mhEventStarts(year) {
+  const key = _allGamesKey + "|" + year;
+  if (_mhEvCache && _mhEvCache.key === key) return _mhEvCache.list;
+  const first = {};
+  for (const e of loadAllGameDataWithPreseason()) {
+    if (e.isStandaloneBet) continue;
+    const lg = resolveLeague(e.league || ""); if (!MH_EVENTS.includes(lg)) continue;
+    const so = seasonOf(e); if (so.season !== year || so.pre) continue;
+    const d = localDayKey(e.date); if (d && (!first[lg] || d < first[lg])) first[lg] = d;
+  }
+  const list = MH_EVENTS.filter(lg => first[lg]).map(lg => [lg, first[lg]]).sort((a, b) => a[1] < b[1] ? -1 : 1);
+  _mhEvCache = { key, list };
+  return list;
+}
+function mhRangeCutoff(seasonPick) {
+  const rsel = document.getElementById("mh-range"), from = document.getElementById("mh-from");
+  let saved = {};
+  if (!_mhViewRestored) {
+    _mhViewRestored = true;
+    try { saved = JSON.parse(localStorage.getItem(MH_VIEW_KEY) || "{}") || {}; } catch (e) {}
+    const o = document.getElementById("mh-order");
+    if (o && saved.order) o.value = saved.order;
+    if (from && saved.from) from.value = saved.from;
+  }
+  if (!rsel) return "";
+  let year = seasonPick;
+  if (!year) { const ys = loadAllGameDataWithPreseason().map(e => seasonOf(e).season).filter(Boolean); year = ys.length ? Math.max(...ys) : 0; }
+  const starts = year ? mhEventStarts(year) : [];
+  const want = saved.range || rsel.value || "30";
+  const fmt = d => new Date(d + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" });
+  const opts = [["7", "7 days"], ["14", "14 days"], ["30", "30 days"], ["90", "90 days"], ["0", "All time"],
+    ...starts.map(([lg, d]) => ["ev:" + lg, `Since ${lg} (${fmt(d)})`]), ["from", "From a date\u2026"]];
+  rsel.innerHTML = opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  // An event this season hasn't had yet falls back to All time.
+  rsel.value = opts.some(o => o[0] === want) ? want : (want.startsWith("ev:") ? "0" : "30");
+  const v = rsel.value;
+  if (from) from.style.display = v === "from" ? "" : "none";
+  try { localStorage.setItem(MH_VIEW_KEY, JSON.stringify({ range: v, order: (document.getElementById("mh-order") || {}).value || "new", from: from ? from.value : "" })); } catch (e) {}
+  if (v.startsWith("ev:")) return (starts.find(x => "ev:" + x[0] === v) || [])[1] || "";
+  if (v === "from") return from && from.value ? from.value : "";
+  const days = parseInt(v, 10) || 0;
+  return days ? localDateStr(new Date(Date.now() - days * 86400000)) : "";
+}
+
+// Search: dates are pulled out first ("2026-03-16", "3/16", "3/16/26",
+// "mar 16", "16 march", "march", "march 2026"); every other word must match
+// a team, champion, league, event ("playoffs", "split 2") or year, so
+// "t1 msi 2025" or "gen playoffs" narrows the way you'd expect.
+const MH_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function mhParseQuery(q) {
+  const dates = [];
+  const mon = w => { const i = MH_MONTHS.indexOf(String(w).slice(0, 3)); return i >= 0 && /^[a-z]+$/.test(w) && (w.length === 3 || "january february march april may june july august september october november december sept".split(" ").includes(w)) ? i + 1 : 0; };
+  const pad = n => String(n).padStart(2, "0");
+  const yr = y => !y ? 0 : y.length === 2 ? 2000 + Number(y) : Number(y);
+  const at = (y, m, d) => day => (!y || day.slice(0, 4) === String(y)) && (!m || day.slice(5, 7) === pad(m)) && (!d || day.slice(8, 10) === pad(d));
+  let rest = " " + q.toLowerCase().replace(/,/g, " ") + " ";
+  rest = rest.replace(/\s(\d{4})-(\d{1,2})-(\d{1,2})(?=\s)/g, (_, y, m, d) => { dates.push(at(+y, +m, +d)); return " "; });
+  rest = rest.replace(/\s(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?(?=\s)/g, (_, m, d, y) => { dates.push(at(yr(y), +m, +d)); return " "; });
+  const toks = rest.trim().split(/\s+/).filter(Boolean), words = [];
+  for (let i = 0; i < toks.length; i++) {
+    const m = mon(toks[i]);
+    if (m) {
+      let d = 0, y = 0;
+      if (/^\d{1,2}(st|nd|rd|th)?$/.test(toks[i + 1] || "")) { d = parseInt(toks[++i], 10); }
+      else if (/^\d{1,2}(st|nd|rd|th)?$/.test(toks[i - 1] || "") && words.length && words[words.length - 1] === toks[i - 1]) { d = parseInt(words.pop(), 10); }
+      if (/^\d{4}$/.test(toks[i + 1] || "")) y = +toks[++i];
+      dates.push(at(y, m, d));
+    } else words.push(toks[i]);
+  }
+  return { dates, words };
+}
+
 // Oldest first, for working through a season in order (the rewatch).
 function mhOrder(rows) {
   if (((document.getElementById("mh-order") || {}).value || "new") !== "old") return rows;
