@@ -2723,7 +2723,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b224";
+const BUILD_VERSION = "2026.12.01-b225";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -2809,6 +2809,11 @@ const PLAYERS_KEY = "draft_logger_players_v1";   // { [summonerName]: { skill: 1
 // ── Bulk import storage (IndexedDB) ──────────────────────────────────────────
 // Personal predictions stay in localStorage; bulk imports go to IndexedDB
 let _bulkCache = null;
+// True until the stored games have been read. Nothing may write the store before
+// then: a write built from the still-empty list replaced every stored game with
+// only what it held (a sync arriving during startup left a copy with just the
+// last few months). Writes in that window wait and are merged in after the read.
+let _bulkLoading = true, _bulkPendingSave = null, _bulkPendingOpts = null;
 
 function _openBulkDB() {
   return new Promise((res, rej) => {
@@ -2834,8 +2839,18 @@ async function loadBulkFromDB() {
     });
     _bulkCache = val;
     _bulkSig = null;
-    return val;
-  } catch(e) { _bulkCache = []; return []; }
+    _bulkLoading = false;
+    _applyPendingBulkSave();
+    return _bulkCache;
+  } catch(e) { _bulkCache = _bulkCache || []; _bulkLoading = false; _applyPendingBulkSave(); return _bulkCache; }
+}
+function _applyPendingBulkSave() {
+  if (!_bulkPendingSave) return;
+  const p = _bulkPendingSave, o = _bulkPendingOpts || {};
+  _bulkPendingSave = null; _bulkPendingOpts = null;
+  const by = new Map((_bulkCache || []).map(e => [e.id, e]));
+  for (const e of p) { if (!e || !e.id) continue; const c = by.get(e.id); if (!c || (e.updatedAt || 0) >= (c.updatedAt || 0)) by.set(e.id, e); }
+  saveBulkToDB([...by.values()], o.remote ? { remote: true } : {});
 }
 
 function loadBulkEntries() { return _bulkCache || []; }
@@ -2861,6 +2876,11 @@ function saveBulkTombstones(t) {
 }
 async function saveBulkToDB(entries, opts) {
   opts = opts || {};
+  if (_bulkLoading) {
+    _bulkPendingSave = [...(_bulkPendingSave || []), ...(entries || [])];
+    _bulkPendingOpts = { remote: !!(opts.remote && (!_bulkPendingOpts || _bulkPendingOpts.remote)) };
+    return;
+  }
   if (typeof bumpTrainingPool === "function") bumpTrainingPool();
   if (!_bulkSig) {
     _bulkSig = new Map();
@@ -5412,7 +5432,6 @@ function scopeBannerHtml() {
 // Re-render whatever is on screen after a scope change.
 // Everything derived from the store, in one place, so a change to the underlying
 // data can't leave a stale index behind.
-let _bulkLoading = false;
 function invalidateDerivedCaches() {
   _allGamesCache = null; _allGamesKey = "";
   _resultsIdx = null; _resultsIdxKey = "";
@@ -26634,7 +26653,12 @@ async function syncScope(scope, opts) {
     // After a first download, only what changed since then (this device's own
     // uploads, mostly) needs fetching.
     const from = pulledFirst ? (pulledFirst.seq || 0) : since;
-    resp = await pullPaged(from, pulledFirst ? false : since === 0, "bulk download");
+    // A copy missing games never got them back: it only ever asked for changes
+    // since its last sync. The daily full sync (and the first sync on this
+    // build) downloads everything, so a copy that lost games refills itself.
+    const heal = !pulledFirst && since > 0 && (opts.full || localStorage.getItem(BULK_HEAL_KEY) !== "b225");
+    resp = await pullPaged(heal ? 0 : from, heal ? true : (pulledFirst ? false : since === 0), "bulk download");
+    if (heal) localStorage.setItem(BULK_HEAL_KEY, "b225");
   } else {
     resp = await syncPost(scope, pull, `${scope} download`);
     take(resp);
@@ -26807,6 +26831,7 @@ const FULL_SYNC_KEY = "draftlogger_sync_full_at_v1";
 // for the next daily full sync. Until then, other devices could only fetch
 // what had been uploaded since the change.
 const SYNC_EPOCH_KEY = "draftlogger_sync_bulk_epoch_v1";
+const BULK_HEAL_KEY = "draftlogger_sync_bulk_heal_v1";
 let _bulkEpochReset = false;
 let _bulkPullWanted = false, _dedupedThisSession = false;
 const BULK_SYNC_EVERY_MS = 10 * 60 * 1000;
@@ -26835,12 +26860,13 @@ async function syncNow(opts = {}) {
   try {
     let changed = await syncScope("state", opts);
     let bulkChanged = false, bulkRan = false;
-    if (bulkSyncDue(opts)) {
+    if (_bulkLoading) { _bulkPullWanted = true; requestBulkSync(); }
+    else if (bulkSyncDue(opts)) {
       _bulkPullWanted = false;
       bulkChanged = await syncScope("bulk", opts);
       bulkRan = true;
       localStorage.setItem(BULK_PULL_KEY, String(Date.now()));
-      if (bulkChanged) { changed = true; try { invalidateDerivedCaches(); } catch(e) {} }
+      if (bulkChanged) { changed = true; try { invalidateDerivedCaches(); const ae = document.activeElement; if (!ae || !/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) rerenderActiveScreen(); } catch(e) {} }
     }
     if (opts.full) localStorage.setItem(FULL_SYNC_KEY, String(Date.now()));
     if (bulkRan && (bulkChanged || !_dedupedThisSession)) {
