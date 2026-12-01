@@ -822,6 +822,9 @@
       <option value="90">90 days</option>
       <option value="0">All time</option>
     </select>
+    <select id="mh-season" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
+      <option value="">All seasons</option>
+    </select>
     <span id="mh-patch"></span>
   </div>
   <div id="mh-count" style="font-size:11px;color:var(--muted);margin-bottom:8px;"></div>
@@ -2039,6 +2042,17 @@
   </div>
   <div id="dr-body"></div>
 </div>
+<div class="screen" id="screen-pastyears">
+  <div class="card" style="margin-bottom:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div style="font-size:16px;font-weight:700;">🗂 Past years</div>
+      <select id="py-season" style="width:auto;flex:none;" onchange="renderPastYears()"></select>
+    </div>
+    <div style="font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.5;">A finished season's record, read-only. Its games stay in Match history (season menu) for looking up.</div>
+  </div>
+  <div id="py-body"></div>
+</div>
+
 <div class="screen" id="screen-stats">
   <div class="stat-grid" id="stat-grid"></div>
   <div class="card" style="margin-bottom:14px;">
@@ -2068,6 +2082,8 @@
 <div class="screen" id="screen-bets">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
     <div style="font-size:15px;font-weight:600;">Bet history</div>
+    <select id="bets-season" onchange="renderBets()" style="width:auto;padding:6px 10px;">
+      <option value="all">All bets</option><option value="season">Season games</option><option value="pre">Preseason</option></select>
   </div>
   <div id="bets-list"><div class="empty">No bets logged yet.</div></div>
 </div>
@@ -2692,7 +2708,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.30-b215";
+const BUILD_VERSION = "2026.11.30-b218";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -3015,7 +3031,44 @@ function dedupKey(e) {
 // counted twice — in champion stats, win rates, standings, the training pool and
 // the total game count. Hand-logged entries win, since they carry the ratings,
 // notes and bets.
-let _allGamesCache = null, _allGamesKey = "", _lastDupCount = 0;
+let _allGamesCache = null, _allGamesKey = "", _lastDupCount = 0, _allWithPre = [], _seasonBounds = null;
+// ── Seasons ──────────────────────────────────────────────────────────────────
+// Worked out from the games themselves. A season runs from the first official
+// LCK, LPL, LEC or LCS game of a year through that year's Worlds final. The
+// days between (KeSPA Cup, Demacia Cup, January cups before the leagues start)
+// are preseason: recorded, shown in Match history and bettable, but out of every
+// ranking, stat and model, for both years.
+const SEASON_LEAGUES = new Set(["LCK", "LPL", "LEC", "LCS", "LTA North"]);
+function computeSeasonBounds(games) {
+  const worldsEnd = {}, officialStart = {};
+  for (const e of games) {
+    const d = String(e.date || "").slice(0, 10); if (d.length < 10 || e.isStandaloneBet) continue;
+    const y = d.slice(0, 4), lg = resolveLeague(e.league || "") || e.league || "";
+    if (lg === "Worlds" || /world championship|^worlds$/i.test(String(e.league || ""))) { if (!worldsEnd[y] || d > worldsEnd[y]) worldsEnd[y] = d; }
+    else if (SEASON_LEAGUES.has(lg) && !isInternationalGame(e)) { if (!officialStart[y] || d < officialStart[y]) officialStart[y] = d; }
+  }
+  return { worldsEnd, officialStart };
+}
+function seasonOf(e) {
+  const d = String((e && e.date) || "").slice(0, 10), y = Number(d.slice(0, 4));
+  if (!y) return { season: null, pre: false };
+  if (!_seasonBounds) loadAllGameData();
+  const B = _seasonBounds || { worldsEnd: {}, officialStart: {} };
+  const we = B.worldsEnd[y], os = B.officialStart[y];
+  if (we && d > we) return { season: y + 1, pre: true };
+  // Before the year's first league game is preseason only when the previous
+  // Worlds final is in the data too: otherwise the data simply starts mid-season
+  // (yours begins in March 2025, with First Stand) and nothing there is preseason.
+  if ((!os || d < os) && B.worldsEnd[y - 1]) return { season: y, pre: true };
+  return { season: y, pre: false };
+}
+function isPreseason(e) { return !!e && !e.isStandaloneBet && seasonOf(e).pre; }
+// Seasons you can still edit games in (rankings, tags, closeness, corrections).
+// 2025 is kept as a read-only record: you don't go back to those games.
+const FIRST_EDITABLE_SEASON = 2026;
+function seasonEditable(e) { const s = seasonOf(e).season; return !s || s >= FIRST_EDITABLE_SEASON; }
+// Every game, preseason included: for Match history and finding a game by id.
+function loadAllGameDataWithPreseason() { loadAllGameData(); return _allWithPre; }
 function loadAllGameData() {
   const bulk = loadBulkEntries();
   // The alias table is part of the key: combining two teams changes what every
@@ -3045,8 +3098,10 @@ function loadAllGameData() {
     seen.add(k); out.push(e);
   }
   _lastDupCount = dups;
-  _allGamesCache = out; _allGamesKey = key;
-  return out;
+  _seasonBounds = computeSeasonBounds(out);
+  _allWithPre = out;
+  _allGamesCache = out.filter(e => e.isStandaloneBet || !seasonOf(e).pre); _allGamesKey = key;
+  return _allGamesCache;
 }
 function duplicateGameCount() { loadAllGameData(); return _lastDupCount; }
 function loadPlayers() {
@@ -4310,7 +4365,7 @@ function isInternationalGame(entry) {
   const e = ((entry.eventContext || "").toLowerCase());
   // Riot's short codes ("FS", "FST" for First Stand) only count as a whole name.
   if (INTL_CODES.has(l.trim().toUpperCase()) || INTL_CODES.has(e.trim().toUpperCase())) return true;
-  return INTL_KEYWORDS.some(k => l.includes(k) || e.includes(k)) || /world championship|mid-season/.test(l + " " + e);
+  return INTL_KEYWORDS.some(k => l.includes(k) || e.includes(k)) || /world championship|mid-season|esports world cup/.test(l + " " + e);
 }
 
 function getTeamHomeLeague(teamCode) {
@@ -7332,9 +7387,9 @@ function renderTeamRatings() {
 // The games ratings can belong to: everything you logged by hand, plus any
 // imported game you've ranked players in (from Match history).
 function ratedGames() {
-  const reviews = loadReviews(), out = loadEntries().slice(), ids = new Set(out.map(e => e.id));
+  const reviews = loadReviews(), out = loadEntries().filter(e => !isPreseason(e)), ids = new Set(out.map(e => e.id));
   for (const e of loadBulkEntries()) {
-    if (ids.has(e.id) || !Object.keys(reviews[e.id] || {}).length) continue;
+    if (ids.has(e.id) || !Object.keys(reviews[e.id] || {}).length || isPreseason(e)) continue;
     out.push(e); ids.add(e.id);
   }
   return out;
@@ -7387,13 +7442,13 @@ function currentRatingSeason() {
   const all = loadAllGameData();
   if (_curSeason && _curSeason.n === all.length) return _curSeason.y;
   let y = 0;
-  for (const e of all) { const v = Number(String(e.date || "").slice(0, 4)); if (v > y && !e.isStandaloneBet) y = v; }
+  for (const e of all) { const v = e.isStandaloneBet ? 0 : seasonOf(e).season || 0; if (v > y) y = v; }
   _curSeason = { n: all.length, y: y || new Date().getFullYear() };
   return _curSeason.y;
 }
 function ratingAge(e, cur) {
   const c = cur || currentRatingSeason();
-  const y = Number(String((e && e.date) || "").slice(0, 4)) || c;
+  const y = (e && e.date ? seasonOf(e).season : null) || c;
   return Math.pow(RATING_SEASON_AGE, Math.max(0, c - y));
 }
 // ── One player, every name ───────────────────────────────────────────────────
@@ -8587,18 +8642,27 @@ function queueMatchHistory() {
 }
 
 function mhGames() {
+  // Seasons on record, newest first, for the season menu.
+  const ssel = document.getElementById("mh-season");
+  if (ssel) {
+    const ys = [...new Set(loadAllGameDataWithPreseason().map(e => seasonOf(e).season).filter(Boolean))].sort((a, b) => b - a);
+    const cur = ssel.value;
+    ssel.innerHTML = `<option value="">All seasons</option>` + ys.map(y => `<option value="${y}"${String(y) === cur ? " selected" : ""}>${y}${y < FIRST_EDITABLE_SEASON ? " (read-only)" : ""}</option>`).join("");
+  }
+  const seasonPick = Number((ssel || {}).value || 0);
   const days = parseInt((document.getElementById("mh-range") || {}).value || "30", 10);
   const cutoff = days ? localDateStr(new Date(Date.now() - days * 86400000)) : "";
   let q = ((document.getElementById("mh-search") || {}).value || "").trim().toLowerCase();
   const lg = mhLeague();
   if (lg && q === lg.toLowerCase()) q = "";          // the league's own name, already applied
   const out = [], noDraft = [];
-  for (const e of loadAllGameData()) {
+  for (const e of loadAllGameDataWithPreseason()) {
     // A game with no known winner is still a game: it's listed (marked ?) so
     // you can set the result, instead of quietly disappearing.
     if (e.isStandaloneBet) continue;
+    if (seasonPick && seasonOf(e).season !== seasonPick) continue;
     if (lg) { if (resolveLeague(e.league || "") !== lg) continue; }
-    else if (!entryInScope(e)) continue;
+    else if (!leagueInScope(e.league, e)) continue;
     if (!matchesPatchFilter(e)) continue;
     const day = localDayKey(e.date);
     if (!day || (cutoff && day < cutoff)) continue;
@@ -8723,7 +8787,7 @@ function renderMatchHistory() {
 
     return header + `<div style="background:var(--bg);border:1px solid var(--border);border-radius:9px;margin-bottom:8px;overflow:hidden;">
       <div style="display:flex;align-items:center;gap:9px;padding:7px 11px;background:var(--surface2);border-bottom:1px solid var(--border);">
-        <span style="font-size:10px;color:var(--muted);flex:none;">${league}</span>
+        <span style="font-size:10px;color:var(--muted);flex:none;">${league}${isPreseason(first) ? `<br><span style="color:var(--yellow);" title="Preseason: kept out of rankings, stats and models">pre</span>` : ""}</span>
         <span style="font-size:13px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           <span onclick="selectTeam('${kA.replace(/'/g, "\\'")}')" style="cursor:pointer;color:${hide ? "var(--text)" : aLead ? "var(--green)" : "var(--muted)"};">${labelA}</span>
           <span style="color:var(--muted);font-weight:400;"> vs </span>
@@ -8738,7 +8802,8 @@ function renderMatchHistory() {
         const blueWon = e.actualWinner === "blue", noResult = e.actualWinner !== "blue" && e.actualWinner !== "red";
         const dimB = !hide && !blueWon, dimR = !hide && blueWon;
         return `<div class="mh-grow">
-          <button class="mh-gfix${_mhEditOpen.has(e.id) ? " on" : ""}${e.manual ? " fixed" : ""}" onclick="mhToggleEdit('${mhJsId(e.id)}')" title="Correct this game">G${gameNum}</button>
+          ${seasonEditable(e) ? `<button class="mh-gfix${_mhEditOpen.has(e.id) ? " on" : ""}${e.manual ? " fixed" : ""}" onclick="mhToggleEdit('${mhJsId(e.id)}')" title="Correct this game">G${gameNum}</button>`
+            : `<span class="mh-gfix" style="cursor:default;" title="${seasonOf(e).season} is kept read-only">G${gameNum}</span>`}
           <span class="mh-tn" style="text-align:right;color:var(--blue);">${e.blueTeam}</span>
           ${mhDraftBlock(bc, dimB)}
           <span style="flex:none;font-size:10px;color:${noResult ? "var(--yellow)" : "var(--muted)"};" title="${noResult ? "Result unknown \u2014 tap the game number to set it" : ""}">${noResult ? "?" : hide ? "vs" : (blueWon ? "◀" : "▶")}</span>
@@ -8903,6 +8968,7 @@ function mhRoster(e) {
     .filter(p => p.name);
 }
 function mhRateBtnHtml(e) {
+  if (!seasonEditable(e)) return `<span style="flex:none;font-size:10px;color:var(--muted);" title="${seasonOf(e).season} is kept read-only">read-only</span>`;
   const n = Object.keys(getGameRanks(e.id)).length, open = _mhRateOpen.has(e.id);
   const done = n >= 10, some = n > 0;
   const short = done ? "\u2713" : some ? `${n}/10` : "\u2605";
@@ -8912,6 +8978,7 @@ function mhRateBtnHtml(e) {
     color:${done ? "var(--green)" : some ? "var(--blue)" : "var(--muted)"};"><span class="mh-rl-long">${done ? "\u2713 Rated" : some ? `Rated ${n}/10` : "Rate players"}</span><span class="mh-rl-short">${short}</span></button>`;
 }
 function mhToggleRate(id) {
+  const g = _mhById.get(id); if (g && !seasonEditable(g)) return;
   if (_mhRateOpen.has(id)) _mhRateOpen.delete(id); else _mhRateOpen.add(id);
   renderMatchHistory();
 }
@@ -9072,7 +9139,7 @@ function closenessOf(e, store) {
 }
 function setCloseness(id, v) {
   const store = loadCloseness();
-  const e = loadAllGameData().find(x => x.id === id);
+  const e = loadAllGameDataWithPreseason().find(x => x.id === id);
   const cur = closenessOf(e || { id }, store);
   // Tapping the lit one clears it, unless it only came from the old Log game
   // form: then the tap confirms it here, where it counts.
@@ -17258,6 +17325,70 @@ function draftRecordRows() {
 }
 
 // Hit rate, plus won-vs-expected on the games that have a team-strength number.
+// ── Past years ───────────────────────────────────────────────────────────────
+// Each finished season (its Worlds final is in the data), as a record: who won
+// each event, your awards, how your calls, draft reads and bets went.
+function renderPastYears() {
+  const sel = document.getElementById("py-season"), body = document.getElementById("py-body");
+  if (!sel || !body) return;
+  loadAllGameData();
+  const done = Object.keys((_seasonBounds || {}).worldsEnd || {}).map(Number).sort((a, b) => b - a);
+  if (!done.length) { sel.innerHTML = ""; body.innerHTML = `<div class="card"><div class="empty">No finished season yet.</div></div>`; return; }
+  const cur = Number(sel.value) || done[0];
+  sel.innerHTML = done.map(y => `<option value="${y}"${y === cur ? " selected" : ""}>${y}</option>`).join("");
+  const Y = cur, inY = e => seasonOf(e).season === Y;
+  const esc = drEsc, card = (t, h) => `<div class="card" style="margin-bottom:12px;"><div class="card-title">${t}</div>${h}</div>`;
+  const line = (a, b) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px;"><span>${a}</span><span style="text-align:right;">${b}</span></div>`;
+  const pc = (w, n) => n ? `${(w / n * 100).toFixed(1)}% <span style="color:var(--muted);font-size:11px;">(${w}/${n})</span>` : "—";
+  let h = "";
+
+  // Who won: each event's last best-of-five that year.
+  const events = ["First Stand", "MSI", "Esports World Cup", "Worlds", "LCK", "LPL", "LEC", "LCS"];
+  const wins = events.map(lg => {
+    let f = null; try { f = finalsSeries("t:" + lg + "|" + Y); } catch (e) {}
+    if (!f) return "";
+    const [a, b] = f.pair, wa = f.wins[a] || 0, wb = f.wins[b] || 0, w = wa > wb ? a : b, l = w === a ? b : a;
+    return line(`<b>${esc(lg)}</b> <span style="color:var(--muted);font-size:11px;">${new Date(f.day + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" })}</span>`,
+      `${esc(f.labels[w])} ${Math.max(wa, wb)}–${Math.min(wa, wb)} ${esc(f.labels[l])}`);
+  }).join("");
+  if (wins) h += card(`${Y} finals`, wins + `<div style="font-size:10.5px;color:var(--muted);margin-top:4px;">A league with two splits shows its last final of the year.</div>`);
+
+  // Your Worlds awards.
+  try {
+    const rv = loadReviews();
+    let fm = finalsMvpHtml("t:Worlds|" + Y, rv, "Worlds " + Y);
+    if (Y < FIRST_EDITABLE_SEASON && /Rank the players/.test(fm)) fm = "";      // nothing to prompt in a read-only year
+    const aw = awardsHtml("t:Worlds|" + Y, rv, "Worlds " + Y) + fm;
+    if (aw) h += aw;
+  } catch (e) {}
+
+  // Your calls, draft reads and bets.
+  const mine = loadEntries().filter(e => !e.isStandaloneBet && inY(e));
+  const calls = mine.filter(e => !isPreseason(e) && e.actualWinner && !e.isVod && !e.isBulkImport && e.predWinner);
+  const right = calls.filter(e => e.predWinner === e.actualWinner).length;
+  let dr = null;
+  try { const R = draftRecordRows().rows.filter(r => r.side && inY(r.e) && DR_SOURCES.some(x => x.def && x.id === r.src)); dr = drStat(R); } catch (e) {}
+  const bets = loadEntries().filter(e => e.bet && inY(e)), betLine = list => {
+    let staked = 0, profit = 0;
+    for (const e of list) { const won = e.actualWinner ? e.actualWinner === e.bet.on : null; staked += Number(e.bet.stake) || 0; if (won !== null) profit += calcProfit(e.bet, won); }
+    return { n: list.length, staked, profit };
+  };
+  const bs = betLine(bets.filter(e => !isPreseason(e))), bp = betLine(bets.filter(e => isPreseason(e)));
+  const money = v => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2);
+  h += card(`Your ${Y}`,
+    line("Games you logged", mine.filter(e => !isPreseason(e)).length) +
+    line("Your picks right", pc(right, calls.length)) +
+    line("Draft reads right (live + blind)", dr && dr.n ? pc(dr.w, dr.n) : "—") +
+    line("Bets", bs.n ? `${bs.n} · staked ${bs.staked.toFixed(2)} · <b style="color:${bs.profit >= 0 ? "var(--green)" : "#ff4d5e"};">${money(bs.profit)}</b>${bs.staked ? ` (${(bs.profit / bs.staked * 100).toFixed(1)}% ROI)` : ""}` : "—") +
+    (bp.n ? line(`Preseason bets before ${Y}`, `${bp.n} · <b style="color:${bp.profit >= 0 ? "var(--green)" : "#ff4d5e"};">${money(bp.profit)}</b>`) : ""));
+
+  // What's on record.
+  const all = loadAllGameData().filter(inY), rv = loadReviews();
+  h += card("On record", line("Games", all.length) + line("Games with players ranked", all.filter(e => Object.keys(rv[e.id] || {}).length).length) +
+    (Y < FIRST_EDITABLE_SEASON ? `<div style="font-size:11px;color:var(--muted);margin-top:6px;">Read-only in Match history.</div>` : ""));
+  body.innerHTML = h;
+}
+
 function drStat(list) {
   const n = list.length, w = list.filter(r => r.hit).length;
   const P = list.filter(r => r.pSide != null);
@@ -21899,7 +22030,7 @@ function renderModelPage() {
 }
 
 function renderStats() {
-  const entries = loadEntries();
+  const entries = loadEntries().filter(e => !isPreseason(e));
   const allCompleted = entries.filter(e => e.actualWinner);
   const completed  = allCompleted.filter(e => !e.isVod && !e.isBulkImport); // exclude VODs and bulk imports from prediction accuracy
   const vodEntries = allCompleted.filter(e => e.isVod);
@@ -22462,7 +22593,7 @@ function getTrainingPool() {
   const now = Date.now();
   const ann = (typeof loadAnnotations === "function") ? loadAnnotations() : {};
   _trainPool = [...personal, ...bulk]
-    .filter(e => e.actualWinner && !e.isStandaloneBet && e.date)
+    .filter(e => e.actualWinner && !e.isStandaloneBet && e.date && !isPreseason(e))
     .map(e => {
       const ageDays = (now - new Date(e.date).getTime()) / 86400000;
       const weight  = Math.pow(0.995, ageDays);
@@ -24652,10 +24783,13 @@ function calcProfit(bet, won) {
 }
 
 function renderBets() {
-  const entries = loadEntries().filter(e => e.bet);
+  // Preseason bets count in the bankroll like any other; this only filters the list.
+  const sf = (document.getElementById("bets-season") || {}).value || "all";
+  const entries = loadEntries().filter(e => e.bet && (sf === "all" || (sf === "pre") === isPreseason(e)));
   const el = document.getElementById("bets-list");
   if (!entries.length) {
-    el.innerHTML = '<div class="empty">No bets logged yet — tick "Yes" in the bet section when logging a game.</div>';
+    el.innerHTML = sf === "all" ? '<div class="empty">No bets logged yet — tick "Yes" in the bet section when logging a game.</div>'
+      : `<div class="empty">No ${sf === "pre" ? "preseason" : "season"} bets.</div>`;
     return;
   }
   el.innerHTML = [...entries].reverse().map(e => {
@@ -24674,7 +24808,7 @@ function renderBets() {
         <div class="bet-header">
           <div>
             <div class="bet-teams">${e.blueTeam} vs ${e.redTeam}</div>
-            <div class="bet-meta">${e.date}${e.eventContext?" · "+e.eventContext:""}</div>
+            <div class="bet-meta">${e.date}${e.eventContext?" · "+e.eventContext:""}${isPreseason(e) ? ` · <span style="color:var(--yellow);">preseason</span>` : ""}</div>
           </div>
           ${badge}
         </div>
@@ -33002,6 +33136,7 @@ const NAV_ITEMS = [
   { id: "tiers",      label: "\u2696 Tiers" },
   { id: "model",      label: "\u{1F4CA} Model" },
   { id: "stats",      label: "My Stats" },
+  { id: "pastyears",  label: "\u{1F5C2} Past years" },
   { group: "Betting" },
   { id: "bets",       label: "Bets" },
   { id: "betstats",   label: "Bet Stats" },
@@ -33247,6 +33382,7 @@ function show(screen) {
     if (screen === "players")    renderPlayerProfiles();
     if (screen === "teamdrafts") renderTeamDrafts();
     if (screen === "draftrecord") renderDraftRecord();
+    if (screen === "pastyears") renderPastYears();
     if (screen === "rosters") renderRosters();
     if (screen === "scouting")   renderScouting();
     if (screen === "findings")   renderFindings();
@@ -33498,7 +33634,7 @@ function _checkCases() {
   });
   t("League level: tiers shift ratings, internationals aren't shifted", () =>
     eq([gameLevel({ league: "Worlds", blueTeam: "GAM", redTeam: "GEN" }), gameLevel({ league: "MSI" }), gameLevel({ league: "First Stand" }),
-        gameLevel({ league: "FS" }), gameLevel({ league: "FST" }), isInternationalGame({ league: "LFL" }), isInternationalGame({ league: "LCS" }),
+        gameLevel({ league: "FS" }), gameLevel({ league: "FST" }), isInternationalGame({ league: "LFL" }), isInternationalGame({ league: "LCS" }) || !isInternationalGame({ league: "Esports World Cup" }),
         +(TIER_BASES.S - 1) * LEVEL_SPAN, +((TIER_BASES.A - 1) * LEVEL_SPAN).toFixed(2), +((TIER_BASES.D - 1) * LEVEL_SPAN).toFixed(2)],
        [0, 0, 0, 0, 0, false, false, 0, -0.6, -2.4]));
   t("Post-international slump: leans against the returning team, learned only from past games", () => {
@@ -33547,6 +33683,19 @@ function _checkCases() {
     const ra = rows.find(r => r.name === a), rb = rows.find(r => r.name === b);
     return eq([ra.plain, +ra.vsSelf.toFixed(2), ra.vsRole, rb.vsSelf, rb.vsRole], [7, +(7 - (9 + gameLevel({ league: "LCK" }))).toFixed(2), 1.5, null, -1.5]);
   });
+  t("Seasons: preseason runs from the day after Worlds to the first LCK/LPL/LEC/LCS game", () => {
+    const keep = _seasonBounds;
+    _seasonBounds = computeSeasonBounds([
+      { date: "2026-01-14", league: "LCK" }, { date: "2026-11-14", league: "Worlds" },
+      { date: "2027-01-16", league: "LCK" }, { date: "2025-11-02", league: "Worlds" }, { date: "2025-01-15", league: "LPL" }]);
+    try {
+      const S = d => { const x = seasonOf({ date: d, league: "LCK" }); return x.season + (x.pre ? "p" : ""); };
+      return eq([S("2026-06-01"), S("2026-11-14"), S("2026-11-20"), S("2026-12-20"), S("2027-01-05"), S("2027-01-16"), S("2026-01-10"), S("2025-12-01"), S("2025-01-10"), S("2025-03-01")],
+                ["2026", "2026", "2027p", "2027p", "2027p", "2027", "2026p", "2026p", "2025", "2025"]);
+    } finally { _seasonBounds = keep; }
+  });
+  t("Past seasons before 2026 are read-only", () =>
+    eq([seasonEditable({ date: "2025-06-01", league: "LCK" }), seasonEditable({ date: "2026-06-01", league: "LCK" }), seasonEditable({ date: "2027-06-01", league: "LCK" })], [false, true, true]));
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
 }
@@ -35094,7 +35243,7 @@ LAB.VARIANTS.push(
     let all = state.bulk;
     try { if (typeof loadAllGameData === "function") all = loadAllGameData().filter(e => !e.isStandaloneBet); } catch (e) {}
     const have = new Set(all.map(e => e.id));
-    const extra = [...state.liveGames.values()].filter(e => !have.has(e.id));
+    const extra = [...state.liveGames.values()].filter(e => !have.has(e.id) && !(typeof isPreseason === "function" && isPreseason(e)));
     state.liveIds = new Set(extra.map(e => e.id));
     state.merged = all.concat(extra);
     // The original model pairs your logged games with their imported twins
