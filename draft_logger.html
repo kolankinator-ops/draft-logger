@@ -2690,7 +2690,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.30-b210";
+const BUILD_VERSION = "2026.11.30-b211";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -8967,6 +8967,29 @@ const TAG_STEP = 0.5, TAG_CAP = 2;
 function loadTags() { try { return JSON.parse(localStorage.getItem(TAGS_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveTags(t) { localStorage.setItem(TAGS_KEY, JSON.stringify(t)); try { requestSync(); } catch (e) {} }
 function tagsAllowed(e) { return !!e && String(e.date || "").slice(0, 10) >= TAGS_FROM; }
+// How often each player was drafted out: games you tagged him "Drafted out", out
+// of the games you ranked him in where tags apply (2027 on). Kept apart from his
+// rating and from anyone's draft score; it's a count, nothing more.
+let _dOutCache = null;
+function draftedOutByPlayer() {
+  const key = (localStorage.getItem(TAGS_KEY) || "") + "|" + (localStorage.getItem(REVIEWS_KEY) || "").length + "|" + _allGamesKey;
+  if (_dOutCache && _dOutCache.key === key && _allGamesKey) return _dOutCache.map;
+  const tags = loadTags(), reviews = loadReviews(), map = new Map();
+  for (const e of ratedGames()) {
+    const r = reviews[e.id];
+    if (!r || !tagsAllowed(e)) continue;
+    for (const [raw, rank] of Object.entries(r)) {
+      if (!rank) continue;
+      const c = canonPlayer(raw), d = map.get(c) || { out: 0, elig: 0 };
+      d.elig++;
+      if (((tags[e.id] || {})[raw] || []).includes("draftedOut")) d.out++;
+      map.set(c, d);
+    }
+  }
+  try { loadAllGameData(); } catch (e) {}
+  _dOutCache = { key, map };
+  return map;
+}
 // What the tags add to one player's rank in one game (±0.5 each, capped).
 function tagSum(list) {
   if (!list || !list.length) return 0;
@@ -10744,7 +10767,10 @@ function renderPlayerProfiles() {
                 title="${Object.entries(rm.all).map(([k,v]) => `${k}: ${v}`).join(", ")}">${
                   (ROLE_ABBR[rm.role] || rm.role).toUpperCase()}${mixed ? "*" : ""}</span>`;
             })()}</div>
-            <div style="font-size:11px;color:var(--muted);">${r.games} game${r.games!==1?"s":""} rated</div>
+            <div style="font-size:11px;color:var(--muted);">${r.games} game${r.games!==1?"s":""} rated${(() => {
+              const d = draftedOutByPlayer().get(name);
+              return d && d.elig ? ` \u00B7 <span title="Games you tagged him Drafted out, of his ranked games from 2027 on">drafted out in ${d.out} of ${d.elig}</span>` : "";
+            })()}</div>
           </div>
           <div style="text-align:right;margin-right:8px;">
             <div class="profile-overall" style="color:${impactColor(score(r))};">${score(r).toFixed(2)}</div>
@@ -10800,6 +10826,7 @@ function renderTeamDrafts() {
   const sortBy = (document.getElementById("td-sort") || {}).value || "mine";
   const games = loadAllGameData().filter(e => !e.isStandaloneBet && e.blueTeam && e.redTeam);
   const ann = loadAnnotations();
+  const dTags = loadTags(), dReviews = loadReviews(), dClose = loadCloseness();
 
   // Filter menu: tournaments (with splits), then leagues.
   const sel = document.getElementById("td-filter");
@@ -10840,6 +10867,19 @@ function renderTeamDrafts() {
       const r = row(k, labelOf(team, e.date), team); r.teams.add(team); r.played = (r.played || 0) + 1;
       (r.ids = r.ids || []).push(e.id);
       if ((e.date || "") > r.last) { r.last = e.date; r.team = team; }
+    }
+    // Drafted out, per side: games where you tagged at least one of its players
+    // "Drafted out", of its games you ranked (2027 on); and the close losses you
+    // put down to the draft. Shown beside the draft score, never inside it.
+    if (tagsAllowed(e) && Object.keys(dReviews[e.id] || {}).length) {
+      const c = dClose[e.id];
+      for (const side of ["blue", "red"]) {
+        const team = side === "blue" ? e.blueTeam : e.redTeam, k = keyOf(team, e.date); if (!k) continue;
+        const r = rows.get(k); if (!r) continue;
+        r.dElig = (r.dElig || 0) + 1;
+        if ((e.players?.[side] || []).some(n => ((dTags[e.id] || {})[n] || []).includes("draftedOut"))) r.dOut = (r.dOut || 0) + 1;
+        if (c && c.draft && c.v >= 4 && (e.actualWinner === "blue" || e.actualWinner === "red") && e.actualWinner !== side) r.dClose = (r.dClose || 0) + 1;
+      }
     }
     const v = draftReadOf(e, ann);
     if (v == null) continue;
@@ -10883,7 +10923,8 @@ function renderTeamDrafts() {
       : (() => { const c = coachFor(r.team, r.last); return `<a onclick="editCoach('${esc(r.team)}','${esc(r.label)}')" style="cursor:pointer;color:${c ? "var(--muted)" : "var(--blue)"};">${c ? "Coach: " + c + " \u270E" : "+ add coach"}</a>`; })();
     return `<div class="td-row">
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
-        <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div></div>
+        <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div>
+        ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games from 2027 on; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
       <div class="td-num"><b style="color:${r.my == null ? "var(--muted)" : myColor(r.my)};">${fmtMy(r.my)}</b><span>${r.mine.length ? r.mine.length + "g" : (r.played ? "0 of " + r.played + "g" : "")}</span></div>
       <div class="td-num"><b style="color:${r.mo == null ? "var(--muted)" : moColor(r.mo)};">${fmtMo(r.mo)}</b><span>${r.model.length ? r.model.length + "g" : (edges ? "" : "loading")}</span></div>
     </div>${!r.model.length && edges && r.ids ? (() => {
