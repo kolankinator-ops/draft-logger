@@ -2690,7 +2690,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.11.28-b209";
+const BUILD_VERSION = "2026.11.30-b210";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -24024,6 +24024,7 @@ function renderLogLab() {
       <div style="width:${(p * 100).toFixed(1)}%;background:rgba(91,140,255,.35);display:flex;align-items:center;padding-left:8px;">${B} ${pc(p)}</div>
       <div style="flex:1;background:rgba(255,91,91,.28);display:flex;align-items:center;justify-content:flex-end;padding-right:8px;">${pc(1 - p)} ${Rd}</div></div>
     ${draftJudgeHtml(draftJudgeOf(r), B, Rd, false)}
+    ${r.slump && r.slump.pts >= 0.5 ? `<div style="font-size:11px;color:var(--yellow);margin-top:6px;">${r.slump.side === "blue" ? B : Rd} played an international ${Math.max(0, Math.round((Date.now() - Date.parse(r.slump.since)) / 864e5))} days ago: the model takes ${r.slump.pts.toFixed(1)} points off them (teams have done worse than expected for three weeks after one).</div>` : ""}
     <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);margin-top:6px;">
       <span>Player ratings \u00B7 this game \u00B7 ${accTxt("players")}</span>
       <span style="color:${r.agree ? "var(--green)" : "var(--yellow)"};white-space:nowrap;">${r.agree ? "all models agree" : "models split"}</span></div>
@@ -33287,6 +33288,18 @@ function _checkCases() {
         gameLevel({ league: "FS" }), gameLevel({ league: "FST" }), isInternationalGame({ league: "LFL" }), isInternationalGame({ league: "LCS" }),
         +(TIER_BASES.S - 1) * LEVEL_SPAN, +((TIER_BASES.A - 1) * LEVEL_SPAN).toFixed(2), +((TIER_BASES.D - 1) * LEVEL_SPAN).toFixed(2)],
        [0, 0, 0, 0, 0, false, false, 0, -0.6, -2.4]));
+  t("Post-international slump: leans against the returning team, learned only from past games", () => {
+    const m = new LAB.PlayerRatings();
+    const P = s => [1, 2, 3, 4, 5].map(i => s + i);
+    const intl = { date: "2027-05-01", league: "MSI", blue_team: "AAA", red_team: "BBB", blue: P("a"), red: P("b"), blue_won: 1 };
+    m.learn(intl, m.predict(intl));
+    const dom = d => ({ date: d, league: "LCK", blue_team: "AAA", red_team: "CCC", blue: P("a"), red: P("c"), blue_won: 0 });
+    const x0 = m.slumpX(dom("2027-05-10")), x1 = m.slumpX(dom("2027-06-15"));
+    const before = m.slump;
+    for (let i = 0; i < 10; i++) { const g = dom("2027-05-1" + i); m.learn(g, m.predict(g)); }
+    const g2 = dom("2027-05-20"), lean = m.predict(g2) < m.basePredict(g2, true);
+    return eq([x0, x1, before, m.slump < 0, lean, new LAB.PlayerRatings().slumpX({ ...intl })], [1, 0, 0, true, true, 0]);
+  });
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
 }
@@ -33711,11 +33724,28 @@ const LAB = (() => {
   }
 
   const sig = z => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+  // An international event under any of its names (Riot sends First Stand as "FS").
+  const isIntlGame = g => INTERNATIONAL.has(g.league) || g.league === "FS" ||
+    (typeof isInternationalGame === "function" && isInternationalGame({ league: g.league, eventContext: g.event }));
 
   class PlayerRatings {
     constructor(o = {}) {
-      Object.assign(this, { k0: 0.5, k_min: 0.12, k_half: 4, newbie: 0.5, side_lr: 0.01, league_lr: 0.02, scale: 1.2 }, o);
+      Object.assign(this, { k0: 0.5, k_min: 0.12, k_half: 4, newbie: 0.5, side_lr: 0.01, league_lr: 0.02, scale: 1.2,
+                            slump_days: 21, slump_prior: 20 }, o);
       this.r = new Map(); this.n = new Map(); this.lm = new Map(); this.side = 0;
+      // Post-international slump: for three weeks after a team's last
+      // international game, its domestic games lean against it. How far is
+      // learned from earlier games only (residuals of the games it touched,
+      // shrunk toward zero until enough of them exist), so the walk-forward
+      // test stays honest. Player ratings learn from the prediction without it,
+      // so a slump loss doesn't cost the players rating.
+      this.slA = 0; this.slB = 0; this.lastIntl = new Map();
+    }
+    get slump() { return this.slA / (this.slB + this.slump_prior); }
+    slumpX(g) {
+      if (!g.date || isIntlGame(g)) return 0;
+      const back = t => { const d = this.lastIntl.get(t); return d && (Date.parse(g.date) - Date.parse(d)) / 864e5 <= this.slump_days ? 1 : 0; };
+      return back(g.blue_team) - back(g.red_team);
     }
     rating(p, league, peek) {
       if (this.r.has(p)) return this.r.get(p);
@@ -33725,9 +33755,17 @@ const LAB = (() => {
       return v;
     }
     strength(players, league, peek) { return players.reduce((s, p) => s + this.rating(p, league, peek), 0) / 5; }
-    predict(g, peek) { return sig(this.scale * (this.strength(g.blue, g.league, peek) - this.strength(g.red, g.league, peek)) + this.side); }
+    basePredict(g, peek) { return sig(this.scale * (this.strength(g.blue, g.league, peek) - this.strength(g.red, g.league, peek)) + this.side); }
+    predict(g, peek) {
+      const p = this.basePredict(g, peek);
+      const x = this.slumpX(g);
+      return x ? sig(Math.log(p / (1 - p)) + this.slump * x) : p;
+    }
     learn(g, pb) {
-      const err = g.blue_won - pb;
+      const x = this.slumpX(g), p0 = this.basePredict(g, true);
+      if (x) { this.slA += x * (g.blue_won - p0); this.slB += x * x * p0 * (1 - p0); }
+      if (isIntlGame(g)) { this.lastIntl.set(g.blue_team, g.date); this.lastIntl.set(g.red_team, g.date); }
+      const err = g.blue_won - p0;
       for (const [list, sgn] of [[g.blue, 1], [g.red, -1]]) for (const p of list) {
         const n = this.n.get(p) || 0;
         this.r.set(p, this.r.get(p) + sgn * (this.k_min + this.k0 / (1 + n / this.k_half)) * err);
@@ -33773,7 +33811,7 @@ const LAB = (() => {
   // Every variant. "data" says which cleaned game list it trains on.
   const VARIANTS = [
     { id: "players", name: "Player ratings", data: "all", make: () => new PlayerRatings(),
-      about: "Rates every player; a team is its five. Learns from each result." },
+      about: "Rates every player; a team is its five. Learns from each result, and leans against a team for three weeks after an international (learned from past games)." },
     { id: "players_no_oe", name: "Player ratings · no Oracle's Elixir", data: "noOE", make: () => new PlayerRatings(),
       about: "Same model, ignoring the Jan–Mar 2026 Oracle's Elixir games." },
     { id: "team_elo", name: "Team Elo", data: "all", make: () => new TeamElo(),
@@ -35301,11 +35339,21 @@ LAB.VARIANTS.push(
       for (const id of ["hybrid", "orig_learn", "orig"]) models.push({ id, name: origNames[id], postDraft: true, p: null, pending: true });
     }
     const main = models.find(m => m.id === "players");
+    // A team back from an international within three weeks: how much the
+    // player model is leaning against it for that.
+    let slump = null;
+    try {
+      const pm = (R.results.find(r => r.id === "players") || {}).model, x = pm && pm.slumpX ? pm.slumpX(g) : 0;
+      if (x && main && main.p != null) {
+        const team = x > 0 ? g.blue_team : g.red_team, p0 = pm.basePredict({ ...g }, true);
+        slump = { side: x > 0 ? "blue" : "red", team, since: pm.lastIntl.get(team), pts: Math.abs(main.p - p0) * 100 };
+      }
+    } catch (e) {}
     const picks = models.filter(m => m.p != null).map(m => m.p > 0.5);
     // How each model has done since the settings stopped being tuned, for the panel.
     const acc = {};
     for (const r of R.results) { const sc = LAB.score(pairsFor(r, UNTUNED_FROM)); if (isFinite(sc.acc)) acc[r.id] = sc; }
-    return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc,
+    return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc, slump,
       rosters: { blue: bp.map(h => R.all.display.get(h) || h), red: rp.map(h => R.all.display.get(h) || h) },
       fromLive: { blue: five(o.bluePlayers), red: five(o.redPlayers) } };
   }
