@@ -2723,7 +2723,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b222";
+const BUILD_VERSION = "2026.12.01-b224";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -8610,7 +8610,7 @@ let _mhTimer = null;
 // One league at a time, every game it has: pick it from the menu or type its
 // name. Picking a league opens all time (the range can still narrow it), and a
 // league you chose is shown even if the 🏷 filter or data scope hides it.
-let _mhLimit = 400;
+let _mhLimit = 400, _mhSeasonSet = false;
 function mhLeagueCounts() {
   const c = new Map();
   for (const e of loadAllGameData()) {
@@ -8666,7 +8666,10 @@ function mhGames() {
   const ssel = document.getElementById("mh-season");
   if (ssel) {
     const ys = [...new Set(loadAllGameDataWithPreseason().map(e => seasonOf(e).season).filter(Boolean))].sort((a, b) => b - a);
-    const cur = ssel.value;
+    // Opens on the newest season (the one you're working through); "All seasons"
+    // is still there. Without this, oldest first began in last year's games.
+    let cur = ssel.value;
+    if (!_mhSeasonSet && ys.length) { cur = String(ys[0]); _mhSeasonSet = true; }
     ssel.innerHTML = `<option value="">All seasons</option>` + ys.map(y => `<option value="${y}"${String(y) === cur ? " selected" : ""}>${y}${y < FIRST_EDITABLE_SEASON ? " (read-only)" : ""}</option>`).join("");
   }
   const seasonPick = Number((ssel || {}).value || 0);
@@ -8805,7 +8808,7 @@ function renderMatchHistory() {
   let lastDay = "";
   el.innerHTML = blocks.map(({ games, day, league }) => {
     const header = day !== lastDay
-      ? `<div style="font-size:13px;font-weight:700;margin:16px 0 7px;">${schedDayLabel(day, localDateStr())}</div>`
+      ? `<div style="font-size:13px;font-weight:700;margin:16px 0 7px;">${schedDayLabel(day, localDateStr())}${day.slice(0, 4) !== localDateStr().slice(0, 4) ? ", " + day.slice(0, 4) : ""}</div>`
       : "";
     lastDay = day;
 
@@ -8851,9 +8854,20 @@ ${mhRateBtnHtml(e)}
       }).join("")}
     </div>`;
   }).join("") +
-  (moreLeft > 0 ? `<button class="btn btn-ghost" style="width:100%;margin:6px 0 4px;" onclick="mhShowMore()">Show older games (${moreLeft} more)</button>` : "") + mhRemovedHtml();
+  (moreLeft > 0 ? `<button id="mh-more" class="btn btn-ghost" style="width:100%;margin:6px 0 4px;" onclick="mhShowMore()">Show ${moreLeft} more game${moreLeft === 1 ? "" : "s"}</button>` : "") + mhRemovedHtml();
   for (const id of _mhRateOpen) if (_mhById.has(id)) mhFindVod(id);
+  // The next batch loads on its own as you reach the bottom; the button stays
+  // as a fallback. Only a few hundred games are drawn at once so a phone stays quick.
+  try {
+    if (_mhMoreObs) _mhMoreObs.disconnect();
+    const more = document.getElementById("mh-more");
+    if (more && "IntersectionObserver" in window) {
+      _mhMoreObs = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) { _mhMoreObs.disconnect(); mhShowMore(); } }, { rootMargin: "600px" });
+      _mhMoreObs.observe(more);
+    }
+  } catch (e) {}
 }
+let _mhMoreObs = null;
 
 // ── Rating players from Match history ──────────────────────────────────────
 // The same 1-10 impact ranking as Rate VODs, for any game in the list —
