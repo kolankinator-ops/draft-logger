@@ -2710,7 +2710,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b233";
+const BUILD_VERSION = "2026.12.02-b234";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -8756,8 +8756,7 @@ function mhGames() {
   return mhOrder(out);
 }
 // The date menu: rolling windows, the start of each international event of the
-// season shown (the newest season under All seasons), or a day you pick. The
-// menu, the order and the day are remembered on this device.
+// season shown (the newest season under All seasons), or a day you pick.
 const MH_VIEW_KEY = "draftlogger_mh_view_v1";
 const MH_EVENTS = ["First Stand", "MSI", "Esports World Cup", "Worlds"];
 let _mhViewRestored = false, _mhEvCache = null;
@@ -8777,19 +8776,12 @@ function mhEventStarts(year) {
 }
 function mhRangeCutoff(seasonPick) {
   const rsel = document.getElementById("mh-range"), from = document.getElementById("mh-from");
-  let saved = {};
-  if (!_mhViewRestored) {
-    _mhViewRestored = true;
-    try { saved = JSON.parse(localStorage.getItem(MH_VIEW_KEY) || "{}") || {}; } catch (e) {}
-    const o = document.getElementById("mh-order");
-    if (o && saved.order) o.value = saved.order;
-    if (from && saved.from) from.value = saved.from;
-  }
+  if (!_mhViewRestored) { _mhViewRestored = true; try { localStorage.removeItem(MH_VIEW_KEY); } catch (e) {} }
   if (!rsel) return "";
   let year = seasonPick;
   if (!year) { const ys = loadAllGameDataWithPreseason().map(e => seasonOf(e).season).filter(Boolean); year = ys.length ? Math.max(...ys) : 0; }
   const starts = year ? mhEventStarts(year) : [];
-  const want = saved.range || rsel.value || "30";
+  const want = rsel.value || "30";
   const fmt = d => new Date(d + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" });
   const opts = [["7", "7 days"], ["14", "14 days"], ["30", "30 days"], ["90", "90 days"], ["0", "All time"],
     ...starts.map(([lg, d]) => ["ev:" + lg, `Since ${lg} (${fmt(d)})`]), ["from", "From a date\u2026"]];
@@ -8798,7 +8790,6 @@ function mhRangeCutoff(seasonPick) {
   rsel.value = opts.some(o => o[0] === want) ? want : (want.startsWith("ev:") ? "0" : "30");
   const v = rsel.value;
   if (from) from.style.display = v === "from" ? "" : "none";
-  try { localStorage.setItem(MH_VIEW_KEY, JSON.stringify({ range: v, order: (document.getElementById("mh-order") || {}).value || "new", from: from ? from.value : "" })); } catch (e) {}
   if (v.startsWith("ev:")) return (starts.find(x => "ev:" + x[0] === v) || [])[1] || "";
   if (v === "from") return from && from.value ? from.value : "";
   const days = parseInt(v, 10) || 0;
@@ -9210,7 +9201,41 @@ function draftOrderOf(e) {
   if (!e) return null;
   const mine = loadManualOrders()[e.id];
   if (mine) return mine;
+  if (e.draftOrder) return e.draftOrder;
   return _dOrders ? _dOrders.get(e.id) || null : null;
+}
+// Change fields on stored games (imported or yours). Saved the normal way, so
+// each changed game gets a fresh timestamp and goes to the server with sync.
+async function patchGames(patches) {
+  if (!patches.size) return 0;
+  let n = 0;
+  const bulk = loadBulkEntries();
+  if (bulk.some(e => patches.has(e.id))) {
+    await saveBulkToDB(bulk.map(e => { const p = patches.get(e.id); if (!p) return e; n++; return { ...e, ...p }; }));
+  }
+  const mine = loadEntries();
+  if (mine.some(e => patches.has(e.id))) {
+    saveEntries(mine.map(e => { const p = patches.get(e.id); if (!p) return e; n++; return { ...e, ...p }; }));
+  }
+  invalidateDerivedCaches();
+  try { requestSync(); requestBulkSync(); } catch (e) {}
+  return n;
+}
+// Pick orders fetched before Leaguepedia came out were kept only in each
+// browser. Copy them onto their games once, so they reach the server and
+// every device has the same set. Each device adds the ones it has.
+const DORDER_MOVED_KEY = "draftlogger_draft_order_moved_v1";
+async function moveFetchedOrdersToGames() {
+  if (localStorage.getItem(DORDER_MOVED_KEY) === "1" || _bulkLoading) return;
+  const have = await loadDraftOrders();
+  const patches = new Map();
+  for (const e of loadAllGameDataWithPreseason()) {
+    const o = have.get(e.id);
+    if (!o || e.draftOrder || !o.bp || !o.rp) continue;
+    patches.set(e.id, { draftOrder: { f: o.f, bp: o.bp, rp: o.rp, bb: o.bb || [], rb: o.rb || [], src: "lp" } });
+  }
+  if (patches.size) await patchGames(patches);
+  try { localStorage.setItem(DORDER_MOVED_KEY, "1"); } catch (e) {}
 }
 function loadFlex() { try { return JSON.parse(localStorage.getItem(FLEX_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveFlex(f) { localStorage.setItem(FLEX_KEY, JSON.stringify(f)); try { requestSync(); } catch (e) {} }
@@ -9299,6 +9324,7 @@ async function draftOrderTick() {
   const had = !!_dOrders;
   await loadDraftOrders();
   if (!had) { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }
+  if (!isTestCopy()) { try { await moveFetchedOrdersToGames(); } catch (e) {} }
   if (NO_LEAGUEPEDIA || isTestCopy()) return;
   let st = {}; try { st = JSON.parse(localStorage.getItem(DORDER_STATE_KEY) || "{}") || {}; } catch (e) {}
   // VOD links came later: one fresh pass back to January picks them up for
@@ -9895,7 +9921,7 @@ function vodEmbedSrc(p) {
   return `https://player.twitch.tv/?video=v${p.id}&parent=${location.hostname}&autoplay=true${ts}`;
 }
 function mhVodLinks(e) {
-  return { draft: "", game: loadRiotVods()[e.id] || "", full: "" };
+  return { draft: "", game: e.riotVod || loadRiotVods()[e.id] || "", full: "" };
 }
 // The VOD from Riot's own match data: the English YouTube broadcast, started
 // where Riot says the game begins. The match is found from the game's Riot id
@@ -9904,7 +9930,9 @@ function mhVodLinks(e) {
 const RIOT_VOD_KEY = "draftlogger_riot_vods_v1";   // per device: { gameId: url }
 function loadRiotVods() { try { return JSON.parse(localStorage.getItem(RIOT_VOD_KEY) || "{}") || {}; } catch (e) { return {}; } }
 async function riotVodFor(e) {
-  const have = loadRiotVods(); if (have[e.id]) return have[e.id];
+  if (e.riotVod) return e.riotVod;
+  const have = loadRiotVods();
+  if (have[e.id]) { if (!isTestCopy()) patchGames(new Map([[e.id, { riotVod: have[e.id] }]])); return have[e.id]; }
   const gid = riotGameId(e.id), n = Number(e.gameNumber) || 0;
   if (!gid || !n) return "";
   try {
@@ -9914,7 +9942,8 @@ async function riotVodFor(e) {
     const v = yt.find(x => x.locale === "en-US") || yt[0];
     if (!v) return "";
     const url = `https://www.youtube.com/watch?v=${v.parameter}` + (v.startMillis ? `&t=${Math.floor(v.startMillis / 1000)}` : "");
-    const m = loadRiotVods(); m[e.id] = url; try { localStorage.setItem(RIOT_VOD_KEY, JSON.stringify(m)); } catch (err) {}
+    if (isTestCopy()) { const m = loadRiotVods(); m[e.id] = url; try { localStorage.setItem(RIOT_VOD_KEY, JSON.stringify(m)); } catch (err) {} }
+    else await patchGames(new Map([[e.id, { riotVod: url }]]));
     return url;
   } catch (err) { return ""; }
 }
@@ -9937,12 +9966,13 @@ function mhCloseVod() {
 }
 async function mhPaintVod() {
   const el = document.getElementById("mh-player"); if (!el || !_mhVod) return;
-  const cur = _mhVod, e = _mhById.get(cur.id) || loadAllGameDataWithPreseason().find(x => x.id === cur.id);
+  const cur = _mhVod;
+  let e = _mhById.get(cur.id) || loadAllGameDataWithPreseason().find(x => x.id === cur.id);
   if (!e) { mhCloseVod(); return; }
   if (!_dOrders) { await loadDraftOrders(); if (!_mhVod || _mhVod.id !== cur.id) return; }
-  if (!loadRiotVods()[e.id] && riotGameId(e.id)) {
+  if (!e.riotVod && !loadRiotVods()[e.id] && riotGameId(e.id)) {
     el.innerHTML = `<div class="mh-vp-bar"><b>${e.blueTeam} vs ${e.redTeam}</b><button onclick="mhCloseVod()" title="Close">\u2715</button></div><div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">Getting the VOD from Riot\u2026</div>`;
-    await riotVodFor(e);
+    e = { ...e, riotVod: await riotVodFor(e) };
     if (!_mhVod || _mhVod.id !== cur.id) return;
   }
   const L = mhVodLinks(e);
