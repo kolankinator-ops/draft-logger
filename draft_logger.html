@@ -487,6 +487,8 @@
   .mh-solo-c button { width:22px;height:22px;padding:0;border-radius:5px;border:1px solid var(--border);background:none;color:var(--text);cursor:pointer;font-size:12px; }
   .mh-solo-c button:disabled { opacity:.35;cursor:default; }
   .mh-solo-c b { min-width:14px;text-align:center;color:var(--muted); } .mh-solo-c b.on { color:var(--text); }
+  .do-bans { display:flex;gap:4px;flex-wrap:wrap; }
+  .do-bans input { width:84px;font-size:11px;padding:3px 5px;border-radius:5px;border:1px solid var(--border);background:var(--surface2);color:var(--text); }
   .mh-acts { margin-left:auto;display:flex;align-items:center;gap:4px;flex:none; }
   .mh-vbtn { flex:none;font-size:11px;padding:3px 7px;border-radius:5px;cursor:pointer;background:none;border:1px solid var(--border);color:var(--muted); }
   .mh-vbtn.has { color:var(--text); }
@@ -2745,7 +2747,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b231";
+const BUILD_VERSION = "2026.12.01-b232";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -9239,7 +9241,12 @@ async function saveDraftOrders(entries) {
     });
   } catch (e) {}
 }
-function draftOrderOf(e) { return e && _dOrders ? _dOrders.get(e.id) || null : null; }
+function draftOrderOf(e) {
+  if (!e) return null;
+  const mine = loadManualOrders()[e.id];
+  if (mine) return mine;
+  return _dOrders ? _dOrders.get(e.id) || null : null;
+}
 function loadFlex() { try { return JSON.parse(localStorage.getItem(FLEX_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveFlex(f) { localStorage.setItem(FLEX_KEY, JSON.stringify(f)); try { requestSync(); } catch (e) {} }
 
@@ -9371,10 +9378,85 @@ function toggleFlex(gameId, key) {
   saveFlex(f);
 }
 function mhFlex(id, key) { toggleFlex(id, key); mhRepaint(id); }
-function mhDraftOrderHtml(e) {
-  if (String(e.date || "") < DRAFT_ORDER_FROM) return "";
+// ── Pick order you enter ─────────────────────────────────────────────────────
+// Yours always wins over anything fetched, and it syncs to your other devices.
+const DORDER_MANUAL_KEY = "draftlogger_draft_order_manual_v1";   // synced: { gameId: order }
+const DO_PICK_SLOTS = ["F", "S", "S", "F", "F", "S", "S", "F", "F", "S"];
+const DO_BAN_SLOTS = ["F", "S", "F", "S", "F", "S", "S", "F", "S", "F"];
+function loadManualOrders() { try { return JSON.parse(localStorage.getItem(DORDER_MANUAL_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function saveManualOrders(m) { localStorage.setItem(DORDER_MANUAL_KEY, JSON.stringify(m)); try { requestSync(); } catch (e) {} }
+let _doEdit = null;   // { id, f, picks: [champ key per slot], bans: [10] }
+let _doChampList = null;
+function doChampDatalist() {
+  if (!_doChampList || _doChampList.k !== _allGamesKey) {
+    const s = new Set();
+    for (const e of loadAllGameDataWithPreseason()) for (const c of [...(e.champions?.blue || []), ...(e.champions?.red || [])]) { const k = normChamp(c); if (k) s.add(k); }
+    _doChampList = { k: _allGamesKey, html: `<datalist id="do-champs">${[...s].map(champDisplay).sort().map(n => `<option value="${n.replace(/"/g, "&quot;")}">`).join("")}</datalist>` };
+  }
+  return _doChampList.html;
+}
+function mhDoEdit(id) {
+  const e = _mhById.get(id); if (!e) return;
   const o = draftOrderOf(e);
-  if (!o) return `<div style="font-size:11px;color:var(--muted);">Pick order: ${_dOrders ? "not on Leaguepedia yet, fills in on its own" : "loading…"}</div>`;
+  _doEdit = { id, f: o ? o.f : null, picks: [], bans: Array(10).fill("") };
+  if (o) {
+    const F = o.f, S = F === "blue" ? "red" : "blue", P = s => (s === "blue" ? o.bp : o.rp) || [], B = s => (s === "blue" ? o.bb : o.rb) || [];
+    const ci = { F: 0, S: 0 };
+    _doEdit.picks = DO_PICK_SLOTS.map(t => P(t === "F" ? F : S)[ci[t]++] || null).filter(Boolean);
+    const bi = { F: 0, S: 0 };
+    _doEdit.bans = DO_BAN_SLOTS.map(t => { const k = B(t === "F" ? F : S)[bi[t]++]; return k ? champDisplay(k) : ""; });
+  }
+  mhRepaint(id);
+}
+function mhDoCancel() { const id = _doEdit && _doEdit.id; _doEdit = null; if (id) mhRepaint(id); }
+function mhDoFirst(side) { if (!_doEdit) return; if (_doEdit.f !== side) { _doEdit.f = side; _doEdit.picks = []; } mhRepaint(_doEdit.id); }
+function mhDoPick(key) { if (!_doEdit) return; _doEdit.picks.push(key); mhRepaint(_doEdit.id); }
+function mhDoUndo() { if (!_doEdit) return; _doEdit.picks.pop(); mhRepaint(_doEdit.id); }
+function mhDoBan(i, v) { if (_doEdit) _doEdit.bans[i] = v; }
+function mhDoSave() {
+  const ed = _doEdit, e = ed && _mhById.get(ed.id); if (!e || !ed.f || ed.picks.length !== 10) return;
+  const F = ed.f, S = F === "blue" ? "red" : "blue", side = t => t === "F" ? F : S;
+  const o = { f: F, bp: [], rp: [], bb: [], rb: [], src: "you", at: Date.now() };
+  DO_PICK_SLOTS.forEach((t, i) => (side(t) === "blue" ? o.bp : o.rp).push(ed.picks[i]));
+  // Bans keep their slots: a ban left empty stays an empty slot, so the ones
+  // entered show where they happened.
+  DO_BAN_SLOTS.forEach((t, i) => (side(t) === "blue" ? o.bb : o.rb).push(normChamp(String(ed.bans[i] || "").trim()) || null));
+  const m = loadManualOrders(); m[e.id] = o; saveManualOrders(m);
+  _doEdit = null; mhRepaint(e.id);
+}
+function mhDoClear(id) { const m = loadManualOrders(); delete m[id]; saveManualOrders(m); _doEdit = null; mhRepaint(id); }
+function mhDoEditorHtml(e) {
+  const ed = _doEdit, id = mhJsId(e.id), team = s => s === "blue" ? e.blueTeam : e.redTeam;
+  const col = s => s === "blue" ? "var(--blue)" : "var(--red)";
+  let h = `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Pick order: who picked first?</div>
+    <div class="mh-draft"><button class="b${ed.f === "blue" ? " on" : ""}" onclick="mhDoFirst('blue')">${team("blue")}</button><button class="r${ed.f === "red" ? " on" : ""}" onclick="mhDoFirst('red')">${team("red")}</button></div>`;
+  if (ed.f) {
+    const F = ed.f, S = F === "blue" ? "red" : "blue", side = t => t === "F" ? F : S;
+    const filled = ed.picks.map((k, i) => `<span class="do-pick" style="border-color:${col(side(DO_PICK_SLOTS[i]))};">${champDisplay(k)}</span>`).join("");
+    h += `<div style="font-size:11px;color:var(--muted);margin:8px 0 4px;">Picks in order${ed.picks.length ? ` <button class="btn btn-ghost" style="font-size:10.5px;padding:1px 7px;" onclick="mhDoUndo()">Undo</button>` : ""}</div>
+      <div class="do-cells" style="margin-bottom:4px;">${filled || `<span style="font-size:11px;color:var(--muted);">none yet</span>`}</div>`;
+    if (ed.picks.length < 10) {
+      const s = side(DO_PICK_SLOTS[ed.picks.length]), used = new Set(ed.picks);
+      const left = (e.champions?.[s] || []).map(c => normChamp(c) || c).filter(k => k && !used.has(k));
+      h += `<div style="font-size:11px;margin-bottom:4px;">Next: <b style="color:${col(s)};">${team(s)}</b> pick ${ed.picks.filter((k, i) => side(DO_PICK_SLOTS[i]) === s).length + 1}</div>
+        <div class="do-cells">${left.map(k => `<button class="do-pick" style="border-color:${col(s)};" onclick="mhDoPick('${k}')">${champDisplay(k)}</button>`).join("")}</div>`;
+    }
+    const ban = (i) => { const t = DO_BAN_SLOTS[i], s = side(t); return `<input list="do-champs" value="${String(ed.bans[i] || "").replace(/"/g, "&quot;")}" placeholder="${team(s)}" oninput="mhDoBan(${i},this.value)" style="border-color:${col(s)};">`; };
+    h += `<div style="font-size:11px;color:var(--muted);margin:8px 0 4px;">Bans in order (optional)</div>
+      <div class="do-bans">${[0, 1, 2, 3, 4, 5].map(ban).join("")}</div><div class="do-bans" style="margin-top:4px;">${[6, 7, 8, 9].map(ban).join("")}</div>${doChampDatalist()}`;
+  }
+  const ready = ed.f && ed.picks.length === 10;
+  h += `<div style="display:flex;gap:6px;margin-top:8px;"><button class="btn btn-primary" style="font-size:11px;padding:4px 12px;" ${ready ? "" : "disabled"} onclick="mhDoSave()">Save</button>
+    <button class="btn btn-ghost" style="font-size:11px;padding:4px 12px;" onclick="mhDoCancel()">Cancel</button>
+    ${loadManualOrders()[e.id] ? `<button class="btn btn-ghost" style="font-size:11px;padding:4px 12px;margin-left:auto;" onclick="mhDoClear('${id}')">Remove mine</button>` : ""}</div>`;
+  return h;
+}
+function mhDraftOrderHtml(e) {
+  if (!seasonEditable(e) && String(e.date || "") < DRAFT_ORDER_FROM) return "";
+  if (_doEdit && _doEdit.id === e.id) return mhDoEditorHtml(e);
+  const o = draftOrderOf(e), eid = mhJsId(e.id);
+  const editBtn = label => seasonEditable(e) ? ` <button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;" onclick="mhDoEdit('${eid}')">${label}</button>` : "";
+  if (!o) return `<div style="font-size:11px;color:var(--muted);">Pick order: not entered.${editBtn("Enter it")}</div>`;
   const id = mhJsId(e.id), flex = new Set(loadFlex()[e.id] || []);
   const F = o.f, S = F === "blue" ? "red" : "blue";
   const team = s => s === "blue" ? e.blueTeam : e.redTeam;
@@ -9388,7 +9470,7 @@ function mhDraftOrderHtml(e) {
       onclick="mhFlex('${id}','${k}')">${champDisplay(k)}${on ? " ⇄" : ""}</button>`;
   };
   const row = (label, cells) => `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${cells.join("")}</span></div>`;
-  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Pick order · <b style="color:${col(F)};">${team(F)}</b> picked first (${F} side)</div>
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Pick order · <b style="color:${col(F)};">${team(F)}</b> picked first (${F} side)${o.src === "you" ? " \u00B7 yours" : ""}${editBtn("Edit")}</div>
     ${row("Bans", [ban(F, 0), ban(S, 0), ban(F, 1), ban(S, 1), ban(F, 2), ban(S, 2)])}
     ${row("Picks", [pick(F, 0), pick(S, 0), pick(S, 1), pick(F, 1), pick(F, 2), pick(S, 2)])}
     ${row("Bans", [ban(S, 3), ban(F, 3), ban(S, 4), ban(F, 4)])}
@@ -9417,8 +9499,6 @@ function fsPrevGame(e) {
 function fsChooserOf(e, store) {
   const st = store || loadFirstSel();
   if (st[e.id]) return { side: st[e.id], how: "you" };
-  const o = draftOrderOf(e);
-  if (o && (o.fs === "blue" || o.fs === "red")) return { side: o.fs, how: "lp" };
   const p = fsPrevGame(e);
   if (p && (p.actualWinner === "blue" || p.actualWinner === "red")) {
     const loser = teamKey(p.actualWinner === "blue" ? p.redTeam : p.blueTeam);
@@ -9848,7 +9928,31 @@ function vodEmbedSrc(p) {
   const t = p.t, ts = t ? `&time=${Math.floor(t / 3600)}h${Math.floor(t % 3600 / 60)}m${t % 60}s` : "";
   return `https://player.twitch.tv/?video=v${p.id}&parent=${location.hostname}&autoplay=true${ts}`;
 }
-function mhVodLinks(e) { const o = draftOrderOf(e) || {}; return { draft: o.vp || "", game: o.vg || "", full: o.v || "" }; }
+function mhVodLinks(e) {
+  const o = (_dOrders && _dOrders.get(e.id)) || {}, riot = loadRiotVods()[e.id] || "";
+  return { draft: o.vp || "", game: riot || o.vg || "", full: o.v || "" };
+}
+// The VOD from Riot's own match data: the English YouTube broadcast, started
+// where Riot says the game begins. The match is found from the game's Riot id
+// (games are numbered on from their match's id), and only used when the match
+// Riot returns really contains this game.
+const RIOT_VOD_KEY = "draftlogger_riot_vods_v1";   // per device: { gameId: url }
+function loadRiotVods() { try { return JSON.parse(localStorage.getItem(RIOT_VOD_KEY) || "{}") || {}; } catch (e) { return {}; } }
+async function riotVodFor(e) {
+  const have = loadRiotVods(); if (have[e.id]) return have[e.id];
+  const gid = riotGameId(e.id), n = Number(e.gameNumber) || 0;
+  if (!gid || !n) return "";
+  try {
+    const d = await apiGetRaw("/getEventDetails", { id: String(BigInt(gid) - BigInt(n)) });
+    const g = (d?.data?.event?.match?.games || []).find(x => String(x.id) === gid);
+    const yt = (g?.vods || []).filter(v => v.provider === "youtube" && v.parameter);
+    const v = yt.find(x => x.locale === "en-US") || yt[0];
+    if (!v) return "";
+    const url = `https://www.youtube.com/watch?v=${v.parameter}` + (v.startMillis ? `&t=${Math.floor(v.startMillis / 1000)}` : "");
+    const m = loadRiotVods(); m[e.id] = url; try { localStorage.setItem(RIOT_VOD_KEY, JSON.stringify(m)); } catch (err) {}
+    return url;
+  } catch (err) { return ""; }
+}
 function mhVodBtnHtml(e) {
   if (String(e.date || "") < DRAFT_ORDER_FROM) return "";
   const L = mhVodLinks(e), has = !!(L.draft || L.game || L.full), on = _mhVod && _mhVod.id === e.id;
@@ -9856,7 +9960,7 @@ function mhVodBtnHtml(e) {
 }
 function mhPlayVod(id, at) {
   if (!at && _mhVod && _mhVod.id === id) { mhCloseVod(); return; }
-  _mhVod = { id, at: at || "draft" };
+  _mhVod = { id, at: at || "game" };
   mhPaintVod();
   document.querySelectorAll(".mh-vbtn.on").forEach(b => b.classList.remove("on"));
   document.querySelectorAll(`.mh-vbtn[onclick="mhPlayVod('${mhJsId(id)}')"]`).forEach(b => b.classList.add("on"));
@@ -9871,8 +9975,13 @@ async function mhPaintVod() {
   const cur = _mhVod, e = _mhById.get(cur.id) || loadAllGameDataWithPreseason().find(x => x.id === cur.id);
   if (!e) { mhCloseVod(); return; }
   if (!_dOrders) { await loadDraftOrders(); if (!_mhVod || _mhVod.id !== cur.id) return; }
+  if (!loadRiotVods()[e.id] && riotGameId(e.id)) {
+    el.innerHTML = `<div class="mh-vp-bar"><b>${e.blueTeam} vs ${e.redTeam}</b><button onclick="mhCloseVod()" title="Close">\u2715</button></div><div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">Getting the VOD from Riot\u2026</div>`;
+    await riotVodFor(e);
+    if (!_mhVod || _mhVod.id !== cur.id) return;
+  }
   const L = mhVodLinks(e);
-  let url = cur.at === "game" ? (L.game || L.full || L.draft) : (L.draft || L.game || L.full);
+  let url = cur.at === "draft" && L.draft ? L.draft : (L.game || L.draft || L.full);
   const title = `${e.blueTeam} vs ${e.redTeam}${e.gameNumber ? " \u00B7 G" + e.gameNumber : ""} \u00B7 <span style="color:var(--muted);">${e.league || ""} ${new Date(localDayKey(e.date) + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" })}</span>`;
   const both = L.draft && (L.game || L.full) && L.draft !== (L.game || L.full);
   const bar = extra => `<div class="mh-vp-bar"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</b>
@@ -26320,6 +26429,7 @@ function syncSettingsKeys() {
     rosters:         ROSTERS_KEY,
     playerTags:      TAGS_KEY,
     flexPicks:       FLEX_KEY,
+    pickOrders:      DORDER_MANUAL_KEY,
     firstSelection:  FS_KEY,
     closeness:       CLOSE_KEY,
     laneSolo:        SOLO_KEY,
