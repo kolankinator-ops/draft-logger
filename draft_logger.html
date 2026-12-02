@@ -477,6 +477,17 @@
   .mh-tn { width:52px;flex:none;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
   .mh-ic { width:28px;height:28px; }
   .mh-rbtn { padding:3px 8px;margin-left:auto; }
+  #mh-player { position:sticky;top:0;z-index:20;background:var(--bg);padding-bottom:8px; }
+  #mh-player:empty { display:none; }
+  @media (max-width: 1099px) { #mh-player { top:52px; } }
+  .mh-acts { margin-left:auto;display:flex;align-items:center;gap:4px;flex:none; }
+  .mh-vbtn { flex:none;font-size:11px;padding:3px 7px;border-radius:5px;cursor:pointer;background:none;border:1px solid var(--border);color:var(--muted); }
+  .mh-vbtn.has { color:var(--text); }
+  .mh-vbtn.on { border-color:var(--blue);background:var(--blue-dim);color:var(--blue); }
+  .mh-vp-bar { display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;padding:6px 0; }
+  .mh-vp-bar button, .mh-vp-bar a { font-size:11px;padding:3px 8px;border-radius:5px;border:1px solid var(--border);background:none;color:var(--muted);cursor:pointer;text-decoration:none; }
+  .mh-vp-bar button.on { border-color:var(--blue);color:var(--blue);background:var(--blue-dim); }
+  .mh-vp-frame { width:100%;aspect-ratio:16/9;max-height:42vh;border:0;border-radius:8px;background:#000;display:block; }
   .td-head, .td-row { display:grid;grid-template-columns:minmax(0,1fr) 76px 76px;gap:8px;align-items:center; }
   .td-head { font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;padding:0 0 6px; }
   .td-head span:not(:first-child) { text-align:right; }
@@ -557,6 +568,8 @@
     .mh-tn { width:30px; }
     .mh-ic { width:min(24px, calc((100vw - 200px) / 10));height:min(24px, calc((100vw - 200px) / 10)); }
     .mh-rbtn { padding:3px 5px;min-width:26px; }
+    .mh-acts { flex-direction:column;align-items:stretch;gap:2px; }
+    .mh-acts .mh-rbtn, .mh-acts .mh-vbtn { padding:1px 5px;min-width:26px;font-size:10px;line-height:1.3;margin-left:0; }
     .mh-rl-long { display:none; } .mh-rl-short { display:inline; }
     .mh-rrow { gap:4px; }
     .mh-rname { width:58px !important; }
@@ -844,6 +857,7 @@
     <span id="mh-patch"></span>
   </div>
   <div id="mh-count" style="font-size:11px;color:var(--muted);margin-bottom:8px;"></div>
+  <div id="mh-player"></div>
   <div id="mh-list"></div>
 </div>
 
@@ -2724,7 +2738,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b227";
+const BUILD_VERSION = "2026.12.01-b228";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -8950,7 +8964,7 @@ function renderMatchHistory() {
           <span style="flex:none;font-size:10px;color:${noResult ? "var(--yellow)" : "var(--muted)"};" title="${noResult ? "Result unknown \u2014 tap the game number to set it" : ""}">${noResult ? "?" : hide ? "vs" : (blueWon ? "◀" : "▶")}</span>
           ${mhDraftBlock(rc, dimR)}
           <span class="mh-tn" style="color:var(--red);">${e.redTeam}</span>
-${mhRateBtnHtml(e)}
+          <span class="mh-acts">${mhVodBtnHtml(e)}${mhRateBtnHtml(e)}</span>
         </div>${_mhEditOpen.has(e.id) ? `<div class="mh-rate">${mhEditPanelHtml(e)}</div>` : ""}${_mhRateOpen.has(e.id) ? `<div class="mh-rate" id="mh-rate-${mhSafeId(e.id)}">${mhRatePanelHtml(e)}</div>` : ""}`;
       }).join("")}
     </div>`;
@@ -9239,8 +9253,18 @@ function matchDraftOrderRow(r, byDay) {
     if (!firstBlue && !firstRed) continue;
     const ban = p => [1, 2, 3, 4, 5].map(i => _dKey(r[p + i])).filter(Boolean);
     const fp = pa.map(_dKey), sp = pb.map(_dKey), fb = ban("AB"), sb = ban("BB");
-    return { id: e.id, order: { f: firstBlue ? "blue" : "red",
-      bp: firstBlue ? fp : sp, rp: firstBlue ? sp : fp, bb: firstBlue ? fb : sb, rb: firstBlue ? sb : fb, src: "lp", at: Date.now() } };
+    const order = { f: firstBlue ? "blue" : "red",
+      bp: firstBlue ? fp : sp, rp: firstBlue ? sp : fp, bb: firstBlue ? fb : sb, rb: firstBlue ? sb : fb, src: "lp", at: Date.now(), vx: 1 };
+    // VOD links: the whole broadcast, and where the draft and the game start.
+    for (const [k, f] of [["v", "V"], ["vp", "VP"], ["vg", "VG"]]) if (r[f]) order[k] = String(r[f]).trim();
+    // First Selection as Leaguepedia records it, kept as-is for later use.
+    const sel = {}; for (const f of ["FSL", "SEL", "PSL", "FPN"]) if (r[f]) sel[f] = String(r[f]);
+    if (Object.keys(sel).length) order.sel = sel;
+    // Who had First Selection, as a side: the team named is either the one
+    // that picked first or the other one. Compared by Leaguepedia's own names
+    // for both, so your team names never come into it.
+    if (sel.FSL && sel.FPN) order.fs = sel.FSL === sel.FPN ? order.f : (order.f === "blue" ? "red" : "blue");
+    return { id: e.id, order };
   }
   return null;
 }
@@ -9252,16 +9276,19 @@ async function fillDraftOrders(since, until) {
     const have = await loadDraftOrders();
     const byDay = new Map();
     for (const e of loadAllGameDataWithPreseason()) {
-      if (e.isStandaloneBet || have.has(e.id) || String(e.date || "") < DRAFT_ORDER_FROM) continue;
+      if (e.isStandaloneBet || String(e.date || "") < DRAFT_ORDER_FROM) continue;
+      const o = have.get(e.id);
+      if (o && o.vx && (o.v || o.vp || o.vg || String(e.date).slice(0, 10) < since)) continue;
       if ((e.champions?.blue || []).filter(Boolean).length < 5) continue;
       const d = String(e.date).slice(0, 10); (byDay.get(d) || byDay.set(d, []).get(d)).push(e);
     }
     if (!byDay.size) return { added: 0 };
-    const F = ["SG.DateTime_UTC=DT", "SG.Tournament=T"];
+    const F = ["SG.DateTime_UTC=DT", "SG.Tournament=T", "MSG.Vod=V", "MSG.VodPB=VP", "MSG.VodGameStart=VG",
+      "MSG.FirstSelection=FSL", "MSG.Selection=SEL", "MSG.PickSelection=PSL", "MSG.FirstPick=FPN"];
     for (let i = 1; i <= 5; i++) F.push(`PB.Team1Pick${i}=A${i}`, `PB.Team2Pick${i}=B${i}`, `PB.Team1Ban${i}=AB${i}`, `PB.Team2Ban${i}=BB${i}`);
     for (let offset = 0; offset < 20000; offset += 500) {
-      const q = new URLSearchParams({ action: "cargoquery", format: "json", origin: "*", tables: "PicksAndBansS7=PB,ScoreboardGames=SG",
-        join_on: "PB.GameId=SG.GameId", fields: F.join(","), limit: "500", offset: String(offset), order_by: "SG.DateTime_UTC ASC",
+      const q = new URLSearchParams({ action: "cargoquery", format: "json", origin: "*", tables: "PicksAndBansS7=PB,ScoreboardGames=SG,MatchScheduleGame=MSG",
+        join_on: "PB.GameId=SG.GameId,SG.GameId=MSG.GameId", fields: F.join(","), limit: "500", offset: String(offset), order_by: "SG.DateTime_UTC ASC",
         where: `SG.DateTime_UTC >= '${since} 00:00:00' AND SG.DateTime_UTC <= '${until} 23:59:59'` });
       const res = await fetch("https://lol.fandom.com/api.php?" + q);
       const j = await res.json();
@@ -9270,7 +9297,11 @@ async function fillDraftOrders(since, until) {
       fetched += rows.length;
       if (rows.length) lastDT = String(rows[rows.length - 1].DT || "").slice(0, 10) || lastDT;
       const out = [];
-      for (const r of rows) { const m = matchDraftOrderRow(r, byDay); if (m && !have.has(m.id)) { have.set(m.id, m.order); out.push([m.id, m.order]); } }
+      for (const r of rows) {
+        const m = matchDraftOrderRow(r, byDay); if (!m) continue;
+        const o = have.get(m.id); if (o && o.vx && (o.v || o.vp || o.vg)) continue;
+        have.set(m.id, m.order); out.push([m.id, m.order]);
+      }
       await saveDraftOrders(out); added += out.length;
       if (rows.length < 500) break;
       await new Promise(r => setTimeout(r, 2500));                // spaced out: Leaguepedia limits anonymous use
@@ -9284,6 +9315,9 @@ async function fillDraftOrders(since, until) {
 async function draftOrderTick() {
   if (isTestCopy()) return;
   let st = {}; try { st = JSON.parse(localStorage.getItem(DORDER_STATE_KEY) || "{}") || {}; } catch (e) {}
+  // VOD links came later: one fresh pass back to January picks them up for
+  // games whose pick order was already stored.
+  if (st.vx !== 1) st = { vx: 1 };
   if (st.nextTry && Date.now() < st.nextTry) return;
   if (st.at && Date.now() - st.at < DORDER_EVERY_MS) { await loadDraftOrders(); return; }
   const today = new Date().toISOString().slice(0, 10);
@@ -9291,7 +9325,7 @@ async function draftOrderTick() {
   const since = st.backfilled ? new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10) : (st.resume || DRAFT_ORDER_FROM);
   const r = await fillDraftOrders(since, today);
   st = r.err ? { ...st, nextTry: Date.now() + 3600e3, lastError: r.err, resume: st.backfilled ? st.resume : (r.lastDT || st.resume) }
-             : { at: Date.now(), backfilled: true, lastAdded: r.added };
+             : { at: Date.now(), backfilled: true, lastAdded: r.added, vx: 1 };
   try { localStorage.setItem(DORDER_STATE_KEY, JSON.stringify(st)); } catch (e) {}
   if (r.added) { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }
 }
@@ -9367,6 +9401,8 @@ function fsPrevGame(e) {
 function fsChooserOf(e, store) {
   const st = store || loadFirstSel();
   if (st[e.id]) return { side: st[e.id], how: "you" };
+  const o = draftOrderOf(e);
+  if (o && (o.fs === "blue" || o.fs === "red")) return { side: o.fs, how: "lp" };
   const p = fsPrevGame(e);
   if (p && (p.actualWinner === "blue" || p.actualWinner === "red")) {
     const loser = teamKey(p.actualWinner === "blue" ? p.redTeam : p.blueTeam);
@@ -9386,12 +9422,12 @@ function mhFirstSelHtml(e) {
   let c = fsChooserOf(e); const o = draftOrderOf(e), id = mhJsId(e.id);
   // The rule's default names the previous game's loser: with winners hidden,
   // keep it but don't show it.
-  const veiled = c && c.how === "rule" && !spoilersOn();
+  const veiled = c && (c.how === "rule" || (c.how === "lp" && Number(e.gameNumber) > 1)) && !spoilersOn();
   if (veiled) c = null;
   const btn = (side, label) => `<button onclick="mhFirstSel('${id}','${side}')" class="${c && c.side === side ? "on" : ""} ${side === "blue" ? "b" : "r"}">${label}</button>`;
   const took = c && o ? fsTook(c.side, o.f) : null;
   const team = s => s === "blue" ? e.blueTeam : e.redTeam;
-  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">First Selection: who had the choice?${c && c.how === "rule" ? " (the previous game's loser; tap to change)" : veiled ? " (set from the previous game's loser; hidden while winners are hidden)" : ""}</div>
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">First Selection: who had the choice?${c && c.how === "rule" ? " (the previous game's loser; tap to change)" : c && c.how === "lp" ? " (from Leaguepedia; tap to change)" : veiled ? " (filled in; hidden while winners are hidden, since it names the previous game's loser)" : ""}</div>
     <div class="mh-draft">${btn("blue", e.blueTeam)}${btn("red", e.redTeam)}</div>
     ${took ? `<div style="font-size:11px;margin-top:4px;">${team(c.side)} took <b>${took === "first pick" ? "first pick" : "the side"}</b> (${c.side} side, picked ${o.f === c.side ? "first" : "second"}).</div>` : ""}`;
 }
@@ -9693,6 +9729,84 @@ async function mhFindVod(id) {
   t.innerHTML = vid
     ? `<a href="https://www.youtube.com/watch?v=${vid}" target="_blank" rel="noopener" style="color:var(--blue);">\u25B6 VOD</a>`
     : `<a href="https://www.youtube.com/results?search_query=${encodeURIComponent(`${e.blueTeam} vs ${e.redTeam} ${e.league || ""} game ${e.gameNumber || 1}`)}" target="_blank" rel="noopener" style="color:var(--muted);">Search YouTube \u2197</a>`;
+}
+
+// ── VOD player ───────────────────────────────────────────────────────────────
+// ▶ on a game plays its VOD in a player that stays at the top of Match history
+// while you scroll and rate. Links come from Leaguepedia with the pick order
+// (where the draft starts and where the game starts); YouTube and Twitch play
+// here, anything else opens in a new tab.
+let _mhVod = null;   // { id, at: "draft" | "game" }
+function vodSecs(t) {
+  t = String(t || "").trim(); if (!t) return 0;
+  if (/^\d+$/.test(t)) return +t;
+  const m = t.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/); return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
+}
+function vodParse(url) {
+  try {
+    const u = new URL(url), h = u.hostname.replace(/^(www|m)\./, "");
+    const t = vodSecs(u.searchParams.get("t") || u.searchParams.get("start") || u.searchParams.get("time") || (u.hash.match(/t=([^&]+)/) || [])[1]);
+    if (h === "youtu.be") return { kind: "yt", id: u.pathname.slice(1).split("/")[0], t };
+    if (/(^|\.)youtube(-nocookie)?\.com$/.test(h)) {
+      const id = u.searchParams.get("v") || (u.pathname.match(/\/(?:live|embed|shorts|v)\/([\w-]{6,})/) || [])[1];
+      if (id) return { kind: "yt", id, t };
+    }
+    if (/(^|\.)twitch\.tv$/.test(h)) { const m = u.pathname.match(/\/videos\/(\d+)/); if (m) return { kind: "tw", id: m[1], t }; }
+  } catch (e) {}
+  return null;
+}
+function vodEmbedSrc(p) {
+  if (p.kind === "yt") return `https://www.youtube-nocookie.com/embed/${p.id}?autoplay=1&rel=0${p.t ? "&start=" + p.t : ""}`;
+  const t = p.t, ts = t ? `&time=${Math.floor(t / 3600)}h${Math.floor(t % 3600 / 60)}m${t % 60}s` : "";
+  return `https://player.twitch.tv/?video=v${p.id}&parent=${location.hostname}&autoplay=true${ts}`;
+}
+function mhVodLinks(e) { const o = draftOrderOf(e) || {}; return { draft: o.vp || "", game: o.vg || "", full: o.v || "" }; }
+function mhVodBtnHtml(e) {
+  if (String(e.date || "") < DRAFT_ORDER_FROM) return "";
+  const L = mhVodLinks(e), has = !!(L.draft || L.game || L.full), on = _mhVod && _mhVod.id === e.id;
+  return `<button class="mh-vbtn${has ? " has" : ""}${on ? " on" : ""}" onclick="mhPlayVod('${mhJsId(e.id)}')" title="${has ? "Watch the VOD" : "Look for a VOD"}">\u25B6</button>`;
+}
+function mhPlayVod(id, at) {
+  if (!at && _mhVod && _mhVod.id === id) { mhCloseVod(); return; }
+  _mhVod = { id, at: at || "draft" };
+  mhPaintVod();
+  document.querySelectorAll(".mh-vbtn.on").forEach(b => b.classList.remove("on"));
+  document.querySelectorAll(`.mh-vbtn[onclick="mhPlayVod('${mhJsId(id)}')"]`).forEach(b => b.classList.add("on"));
+}
+function mhCloseVod() {
+  _mhVod = null;
+  const el = document.getElementById("mh-player"); if (el) el.innerHTML = "";
+  document.querySelectorAll(".mh-vbtn.on").forEach(b => b.classList.remove("on"));
+}
+async function mhPaintVod() {
+  const el = document.getElementById("mh-player"); if (!el || !_mhVod) return;
+  const cur = _mhVod, e = _mhById.get(cur.id) || loadAllGameDataWithPreseason().find(x => x.id === cur.id);
+  if (!e) { mhCloseVod(); return; }
+  const L = mhVodLinks(e);
+  let url = cur.at === "game" ? (L.game || L.full || L.draft) : (L.draft || L.game || L.full);
+  const title = `${e.blueTeam} vs ${e.redTeam}${e.gameNumber ? " \u00B7 G" + e.gameNumber : ""} \u00B7 <span style="color:var(--muted);">${e.league || ""} ${new Date(localDayKey(e.date) + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" })}</span>`;
+  const both = L.draft && (L.game || L.full) && L.draft !== (L.game || L.full);
+  const bar = extra => `<div class="mh-vp-bar"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${title}</b>
+    ${both ? `<button class="${cur.at === "draft" ? "on" : ""}" onclick="mhPlayVod('${mhJsId(cur.id)}','draft')">Draft</button><button class="${cur.at === "game" ? "on" : ""}" onclick="mhPlayVod('${mhJsId(cur.id)}','game')">Game</button>` : ""}
+    ${extra}<button onclick="mhCloseVod()" title="Close">\u2715</button></div>`;
+  if (!url) {
+    el.innerHTML = bar("") + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">Looking for a VOD\u2026</div>`;
+    let vid = null; try { vid = await findVodId(e); } catch (err) {}
+    if (!_mhVod || _mhVod.id !== cur.id) return;
+    if (vid) url = "https://www.youtube.com/watch?v=" + vid;
+  }
+  if (!url) {
+    const q = encodeURIComponent(`${e.blueTeam} vs ${e.redTeam} ${e.league || ""} game ${e.gameNumber || 1}`);
+    el.innerHTML = bar("") + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">No VOD on Leaguepedia yet. <a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener" style="color:var(--blue);">Search YouTube \u2197</a></div>`;
+    return;
+  }
+  const p = vodParse(url), open = `<a href="${url.replace(/"/g, "&quot;")}" target="_blank" rel="noopener">Open \u2197</a>`;
+  if (!p) {
+    let host = ""; try { host = new URL(url).hostname.replace(/^www\./, ""); } catch (err) {}
+    el.innerHTML = bar(open) + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">This VOD is on ${host || "another site"}, which can't play inside the app: Open \u2197 plays it in a new tab.</div>`;
+    return;
+  }
+  el.innerHTML = bar(open) + `<iframe class="mh-vp-frame" src="${vodEmbedSrc(p)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
 }
 
 // ── Results browser ──────────────────────────────────────────────────────────
