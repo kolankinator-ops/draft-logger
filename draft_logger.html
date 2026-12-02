@@ -480,6 +480,13 @@
   #mh-player { position:sticky;top:0;z-index:20;background:var(--bg);padding-bottom:8px; }
   #mh-player:empty { display:none; }
   @media (max-width: 1099px) { #mh-player { top:52px; } }
+  .mh-solo { display:flex;align-items:center;gap:6px;margin-bottom:3px;font-size:11px;flex-wrap:wrap; }
+  .mh-solo-l { width:58px;flex:none;color:var(--muted); }
+  .mh-solo-c { display:inline-flex;align-items:center;gap:3px;flex:1;min-width:120px; }
+  .mh-solo-c > span { min-width:34px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+  .mh-solo-c button { width:22px;height:22px;padding:0;border-radius:5px;border:1px solid var(--border);background:none;color:var(--text);cursor:pointer;font-size:12px; }
+  .mh-solo-c button:disabled { opacity:.35;cursor:default; }
+  .mh-solo-c b { min-width:14px;text-align:center;color:var(--muted); } .mh-solo-c b.on { color:var(--text); }
   .mh-acts { margin-left:auto;display:flex;align-items:center;gap:4px;flex:none; }
   .mh-vbtn { flex:none;font-size:11px;padding:3px 7px;border-radius:5px;cursor:pointer;background:none;border:1px solid var(--border);color:var(--muted); }
   .mh-vbtn.has { color:var(--text); }
@@ -2738,7 +2745,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b228";
+const BUILD_VERSION = "2026.12.01-b229";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -9471,7 +9478,7 @@ function tagsAllowed(e) { return !!e; }
 function contextGame(e, closeStore, tags) {
   if (!e) return false;
   if (String(e.date || "").slice(0, 10) >= TAGS_FROM) return true;
-  return !!(closeStore || loadCloseness())[e.id] || Object.keys((tags || loadTags())[e.id] || {}).length > 0;
+  return !!(closeStore || loadCloseness())[e.id] || Object.keys((tags || loadTags())[e.id] || {}).length > 0 || !!loadSolo()[e.id];
 }
 // How often each player was drafted out: games you tagged him "Drafted out", out
 // of the ranked games you've gone through with context (2027 on, or older games
@@ -9509,7 +9516,7 @@ function adjustedRank(entryId, name, rank) {
   if (!_tagsCache || _tagsCache.raw !== raw) { let t = {}; try { t = JSON.parse(raw || "{}") || {}; } catch (e) {} _tagsCache = { raw, t }; }
   const g = _tagsCache.t[entryId];
   // Tags and closeness share the one cap: never more than two points either way.
-  const v = (g && g[name] ? tagSum(g[name]) : 0) + closenessAdjust(entryId, name);
+  const v = (g && g[name] ? tagSum(g[name]) : 0) + closenessAdjust(entryId, name) + soloAdjust(entryId, name);
   return Number(rank) + Math.max(-TAG_CAP, Math.min(TAG_CAP, v));
 }
 function toggleTag(entryId, name, tagId) {
@@ -9661,11 +9668,83 @@ function mhCloseRowHtml(e) {
 function mhSetCloseness(id, v) { setCloseness(id, v); mhRepaint(id); }
 function mhCloseWhy(id, name) { toggleCloseWhy(id, name); mhRepaint(id); }
 
+// ── Lane solo kills ──────────────────────────────────────────────────────────
+// Kills in the laning phase on the lane opponent with no help (bot lane: the
+// 2v2, so both players share it). Entered per lane on the Match history panel.
+// The count is kept; the rating effect is once per game: +0.5 if his lane got
+// any, −0.5 if he was solo-killed, inside the same ±2 cap as tags and closeness.
+const SOLO_KEY = "draftlogger_lane_solo_v1";   // synced: { gameId: { blue: { top, mid, bot }, red: {…}, p: { player: [kills, deaths] } } }
+const SOLO_LANES = [["top", [0], "Top"], ["mid", [2], "Mid"], ["bot", [3, 4], "Bot 2v2"]];
+const SOLO_STEP = 0.5;
+let _soloCache = null, _soloMap = null;
+function loadSolo() {
+  const raw = localStorage.getItem(SOLO_KEY) || "";
+  if (_soloCache && _soloCache.raw === raw) return _soloCache.s;
+  let s = {}; try { s = JSON.parse(raw || "{}") || {}; } catch (e) {}
+  _soloCache = { raw, s };
+  return s;
+}
+function saveSolo(s) { localStorage.setItem(SOLO_KEY, JSON.stringify(s)); try { requestSync(); } catch (e) {} }
+// Each player's kills and deaths, written with the lane counts so a rating can
+// read them by name without looking the game up.
+function soloPlayers(e, g) {
+  const p = {};
+  for (const side of ["blue", "red"]) {
+    const opp = side === "blue" ? "red" : "blue";
+    for (const [lane, idx] of SOLO_LANES) {
+      const k = (g[side] || {})[lane] || 0, d = (g[opp] || {})[lane] || 0;
+      if (!k && !d) continue;
+      for (const i of idx) { const n = (e.players?.[side] || [])[i]; if (n) p[n] = [k, d]; }
+    }
+  }
+  return p;
+}
+function setSolo(e, side, lane, delta) {
+  const s = JSON.parse(JSON.stringify(loadSolo())), g = s[e.id] || {}, t = g[side] || {};
+  t[lane] = Math.max(0, (t[lane] || 0) + delta);
+  if (!t[lane]) delete t[lane];
+  if (Object.keys(t).length) g[side] = t; else delete g[side];
+  g.p = soloPlayers(e, g);
+  if (g.blue || g.red) s[e.id] = g; else delete s[e.id];
+  saveSolo(s);
+}
+function soloAdjust(entryId, name) {
+  const kd = ((loadSolo()[entryId] || {}).p || {})[name];
+  return kd ? (kd[0] > 0 ? SOLO_STEP : 0) - (kd[1] > 0 ? SOLO_STEP : 0) : 0;
+}
+function mhSolo(id, side, lane, delta) { const e = _mhById.get(id); if (!e) return; setSolo(e, side, lane, delta); mhRepaint(id); }
+function mhSoloHtml(e) {
+  if (!seasonEditable(e) || !e.players?.blue?.length) return "";
+  const g = loadSolo()[e.id] || {}, id = mhJsId(e.id);
+  const cell = (side, lane) => {
+    const n = (g[side] || {})[lane] || 0, col = side === "blue" ? "var(--blue)" : "var(--red)";
+    return `<span class="mh-solo-c"><span style="color:${col};">${side === "blue" ? e.blueTeam : e.redTeam}</span>
+      <button onclick="mhSolo('${id}','${side}','${lane}',-1)"${n ? "" : " disabled"}>−</button><b class="${n ? "on" : ""}">${n}</b><button onclick="mhSolo('${id}','${side}','${lane}',1)">+</button></span>`;
+  };
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Solo kills in lane (laning phase, no help; bot counts the 2v2):</div>
+    ${SOLO_LANES.map(([lane, , label]) => `<div class="mh-solo"><span class="mh-solo-l">${label}</span>${cell("blue", lane)}${cell("red", lane)}</div>`).join("")}`;
+}
+// Per player, over the games you've been through: lane solo kills, times
+// solo-killed, and in how many games.
+function soloByPlayer() {
+  const s = loadSolo(), reviews = loadReviews(), map = new Map();
+  for (const e of ratedGames()) {
+    const r = reviews[e.id]; if (!r || !s[e.id]) continue;
+    const p = s[e.id].p || {};
+    for (const raw of Object.keys(r)) {
+      const c = canonPlayer(raw), d = map.get(c) || { k: 0, d: 0, games: 0 }, kd = p[raw] || [0, 0];
+      d.games++; d.k += kd[0]; d.d += kd[1];
+      map.set(c, d);
+    }
+  }
+  return map;
+}
+
 function mhRatePanelHtml(e) {
   const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e);
   return mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
     (fs ? fs + `<div style="height:10px;"></div>` : "") +
-    (close ? close + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
+    (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
 }
 function mhPlayerRanksHtml(e) {
   const players = mhRoster(e);
@@ -11357,6 +11436,7 @@ function renderPlayerProfiles() {
   const score = r => (oneTour ? r.rawAvg : r.avg) || 0;
   const entryMap = new Map(entries.map(e => [e.id, e]));
   const ctx = new Map([...ratingCache].map(([n, r]) => [n, playerTeamContext(n, r, reviews, entryMap)]));
+  _soloMap = soloByPlayer();
   let players = [...ratingCache.keys()].sort((a,b) => score(ratingCache.get(b)) - score(ratingCache.get(a)));
   if (sortBy === "carry" || sortBy === "carried") {
     // Players with too few games to judge go last either way.
@@ -11465,6 +11545,9 @@ function renderPlayerProfiles() {
             <div style="font-size:11px;color:var(--muted);">${r.games} game${r.games!==1?"s":""} rated${(() => {
               const d = draftedOutByPlayer().get(name);
               return d && d.elig ? ` \u00B7 <span title="Games you tagged him Drafted out, of his ranked games from 2027 on and older ones you went through with tags or closeness">drafted out in ${d.out} of ${d.elig}</span>` : "";
+            })()}${(() => {
+              const sk = _soloMap && _soloMap.get(name);
+              return sk && (sk.k || sk.d) ? ` \u00B7 <span title="Lane solo kills you entered (bot lane: the 2v2), and times he was solo-killed in lane, over ${sk.games} ranked games with solo kills entered">lane solo kills ${sk.k} \u00B7 solo-killed ${sk.d} <span style="opacity:.7;">(${sk.games} g)</span></span>` : "";
             })()}${(() => {
               const c = ctx.get(name);
               if (!c || c.carryN < CARRY_MIN_GAMES) return "";
@@ -26229,6 +26312,7 @@ function syncSettingsKeys() {
     flexPicks:       FLEX_KEY,
     firstSelection:  FS_KEY,
     closeness:       CLOSE_KEY,
+    laneSolo:        SOLO_KEY,
     hiddenLeagues:   HIDDEN_LEAGUES_KEY,
     // Import and repair status were kept per browser, so each device showed its
     // own version of "catching up" and redid work another had already done.
@@ -34148,6 +34232,11 @@ function _checkCases() {
   t("Context tags: half a point each, capped at two", () =>
     eq([tagAdjust(["draftedOut"]), tagAdjust(["draftedOut", "carried"]), tagAdjust(["draftedOut", "weakSide", "starved", "teamThrew", "x"]), tagAdjust(["freeDraft", "freeLane", "gotAll", "carried", "draftedOut"]), tagsAllowed({ date: "2026-11-02" }), tagsAllowed({ date: "2027-01-15" })],
        [0.5, 0, 2, -1.5, true, true]));
+  t("Lane solo kills: counted per lane, the 2v2 shared, worth half a point once", () => {
+    const g = { players: { blue: ["A1", "A2", "A3", "A4", "A5"], red: ["B1", "B2", "B3", "B4", "B5"] } };
+    const p = soloPlayers(g, { blue: { top: 3, bot: 1 }, red: { top: 1 } });
+    return eq([p.A1, p.B1, p.A4, p.A5, p.B4, p.A3 || null], [[3, 1], [1, 3], [1, 0], [1, 0], [0, 1], null]);
+  });
   t("Closeness: a stomp lifts winners, a close game credits who you tap", () => {
     const g = { id: "x", date: "2027-02-01", actualWinner: "blue", players: { blue: ["A1", "A2", "A3", "A4", "A5"], red: ["B1", "B2", "B3", "B4", "B5"] } };
     return eq([closenessDelta(g, { v: 1 }, "A1"), closenessDelta(g, { v: 1 }, "B1"), closenessDelta(g, { v: 4, why: ["B2", "A2"] }, "B2"),
