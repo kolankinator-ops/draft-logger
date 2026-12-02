@@ -2188,17 +2188,6 @@
     Build <b style="color:var(--text);" id="build-label">2026.11.23-b205</b>
   </div>
   <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🇨🇳 LPL source</div>
-    <p style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:8px;">
-      LPL games come from Leaguepedia, which limits anonymous use by network address — and on
-      mobile data that address is shared with strangers. Deploy <code>lpl-worker.js</code> as a
-      second Cloudflare Worker (steps are at the top of the file) and paste its URL here: the
-      Worker fetches and caches LPL games, and the app never calls Leaguepedia directly.</p>
-    <input type="text" id="lpl-proxy-url" placeholder="https://draft-logger-lpl.yourname.workers.dev" oninput="saveLplProxy(this.value)" autocomplete="off" spellcheck="false" style="width:100%;font-size:13px;padding:9px 11px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-    <div id="lpl-proxy-status" style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.6;"></div>
-  </div>
-
-  <div class="card" style="margin-bottom:14px;">
     <div class="card-title">📈 Live win bar</div>
     <p style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:8px;">
       The link to your game recorder (<code>livebar-recorder</code> on Cloudflare). With it set, the
@@ -2659,32 +2648,6 @@
   </div>
 
   <div class="card" style="margin-top:14px;">
-    <div class="card-title">🐉 LPL historical data (Leaguepedia)</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-      Imports LPL champion pick data from the LoL Esports wiki. Use this to build up LPL champion win rates since the Riot API marks LPL games as completed before they start. Manual fallback only — don't rely on it as primary data.
-    </p>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-      <div>
-        <label>Year</label>
-        <select id="lpl-year" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
-          <option value="2026" selected="">2026</option>
-          <option value="2025">2025</option>
-          <option value="2024">2024</option>
-        </select>
-      </div>
-      <div>
-        <label>Split</label>
-        <select id="lpl-split" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);">
-          <option value="Spring">Spring</option>
-          <option value="Summer" selected="">Summer</option>
-        </select>
-      </div>
-    </div>
-    <button class="btn btn-primary" style="width:100%;" onclick="runLPLImport()">Import LPL data</button>
-    <div id="lpl-status" style="font-size:12px;margin-top:10px;min-height:30px;line-height:1.8;color:var(--muted);"></div>
-  </div>
-
-  <div class="card" style="margin-top:14px;">
     <div class="card-title">📺 League streams</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">All leagues and their streams. Edit any Twitch channel name directly. Add new leagues at the bottom. Edits override the built-in defaults.</p>
     <div id="streams-list" style="margin-bottom:6px;"></div>
@@ -2747,7 +2710,9 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b232";
+const BUILD_VERSION = "2026.12.01-b233";
+// Leaguepedia is off this app for good: nothing that would call it runs.
+var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -9283,6 +9248,7 @@ function matchDraftOrderRow(r, byDay) {
   return null;
 }
 async function fillDraftOrders(since, until) {
+  if (NO_LEAGUEPEDIA) return { added: 0 };
   if (_dOrdersBusy || isTestCopy()) return { added: 0 };
   _dOrdersBusy = true;
   let added = 0, fetched = 0, err = null, lastDT = null;
@@ -9333,7 +9299,7 @@ async function draftOrderTick() {
   const had = !!_dOrders;
   await loadDraftOrders();
   if (!had) { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }
-  if (isTestCopy()) return;
+  if (NO_LEAGUEPEDIA || isTestCopy()) return;
   let st = {}; try { st = JSON.parse(localStorage.getItem(DORDER_STATE_KEY) || "{}") || {}; } catch (e) {}
   // VOD links came later: one fresh pass back to January picks them up for
   // games whose pick order was already stored.
@@ -9929,8 +9895,7 @@ function vodEmbedSrc(p) {
   return `https://player.twitch.tv/?video=v${p.id}&parent=${location.hostname}&autoplay=true${ts}`;
 }
 function mhVodLinks(e) {
-  const o = (_dOrders && _dOrders.get(e.id)) || {}, riot = loadRiotVods()[e.id] || "";
-  return { draft: o.vp || "", game: riot || o.vg || "", full: o.v || "" };
+  return { draft: "", game: loadRiotVods()[e.id] || "", full: "" };
 }
 // The VOD from Riot's own match data: the English YouTube broadcast, started
 // where Riot says the game begins. The match is found from the game's Riot id
@@ -9995,7 +9960,7 @@ async function mhPaintVod() {
   }
   if (!url) {
     const q = encodeURIComponent(`${e.blueTeam} vs ${e.redTeam} ${e.league || ""} game ${e.gameNumber || 1}`);
-    el.innerHTML = bar("") + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">No VOD link stored for this game. <a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener" style="color:var(--blue);">Search YouTube \u2197</a></div>`;
+    el.innerHTML = bar("") + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">Riot has no VOD for this game. <a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener" style="color:var(--blue);">Search YouTube \u2197</a></div>`;
     return;
   }
   const p = vodParse(url), open = `<a href="${url.replace(/"/g, "&quot;")}" target="_blank" rel="noopener">Open \u2197</a>`;
@@ -16455,11 +16420,8 @@ function freshnessSummary() {
     repairLine = pic.gaveUp.length ? "Every series that can be filled has been" : "No playoff series missing games";
   }
   const lines = [
-    { ok: lplOk, text: lst.error && !lst.at ? `LPL: not fetched yet \u2014 ${String(lst.error).slice(0, 90)}`
-        : `LPL: Leaguepedia's newest ${lplFresh ? (lst.newestSource || "\u2014") : "not checked recently"}, yours ${lplStored || "\u2014"} \u00B7 checked ${ago(lst.at)}` +
-          (lst.error ? ` \u00B7 last try failed: ${String(lst.error).slice(0, 90)}` : "") },
+    { ok: true, text: `LPL: entered by you \u00B7 newest ${lplStored || "\u2014"}` },
     { ok: riotOk, text: `Other leagues: checked ${ago(riotAt)}` + (auto.lastAdded != null ? ` \u00B7 ${auto.lastAdded} new last time` : "") },
-    { ok: repairOk, text: repairLine },
     seriesCheckLine()
   ];
   if (pic.gaveUp.length) lines.push({ ok: true, text: `${pic.gaveUp.length} series aren't complete at any source \u2014 left as they are, not counted against you` });
@@ -16606,7 +16568,7 @@ function scDue(u, st) {
 }
 
 async function runSeriesCheck() {
-  if (isTestCopy() || _sc.running) return;
+  if (NO_LEAGUEPEDIA || isTestCopy() || _sc.running) return;
   const proxy = lplProxyUrl();
   if (!proxy) return;
   const st = scLoad();
@@ -16797,7 +16759,7 @@ function repairPicture() {
   return { broken, gaveUp, waiting, dueNow };
 }
 async function runRepairQueue() {
-  if (isTestCopy()) return;
+  if (NO_LEAGUEPEDIA || isTestCopy()) return;
   if (_repair.running) return;
   const pic = repairPicture();
   if (!pic.dueNow.length) return;
@@ -16919,7 +16881,7 @@ async function runCoverageReport() {
   let lst = {};
   try { lst = JSON.parse(localStorage.getItem(LPL_SYNC_KEY) || "{}") || {}; } catch(e) {}
   const sk = lst.skipped || {};
-  const lplHtml = (lst.at || lst.lastTry) ? `
+  const lplHtml = NO_LEAGUEPEDIA ? "" : (lst.at || lst.lastTry) ? `
     <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin:12px 0 4px;">LPL FROM LEAGUEPEDIA</div>
     <div style="font-size:11px;line-height:1.7;color:var(--muted);">
       ${lst.error
@@ -25964,6 +25926,7 @@ function saveLplProxy(v) {
   _lplProxyTimer = setTimeout(testLplProxy, 700);
 }
 async function testLplProxy() {
+  if (NO_LEAGUEPEDIA) return;
   const el = document.getElementById("lpl-proxy-status");
   const url = lplProxyUrl();
   if (!el) return;
@@ -28774,6 +28737,7 @@ function lplCoolingOff() {
 }
 
 async function _lplSyncRun(force, sinceDate, untilDate, opt) {
+  if (NO_LEAGUEPEDIA) return 0;
   // Which league this run is for. The LPL is the routine case; any other league
   // is a repair of a specific broken series, fetched through the Worker, and
   // doesn't touch the LPL's own status or cool-off.
@@ -29056,6 +29020,7 @@ function setLPLStatus(msg, color) {
 
 let _lplRunning = false;
 async function runLPLImport() {
+  if (NO_LEAGUEPEDIA) return;
   if (_lplRunning) { setLPLStatus("Import already running…", "var(--yellow)"); return; }
   _lplRunning = true;
 
@@ -34447,14 +34412,6 @@ function _checkCases() {
                    { date: "2025-06-01", league: "LCK", actualWinner: "red", champions: { blue: P, red: Q } }];
     const st = champStats(games).m.get("A");
     return eq([+(st.n).toFixed(2), +(st.w).toFixed(2)], [1.5, 1]);
-  });
-  t("Pick order: Leaguepedia rows match stored games by day and champions, sides worked out", () => {
-    const e = { id: "po1", date: "2026-11-14", champions: { blue: ["Gwen", "Nocturne", "Twisted Fate", "Yunara", "Neeko"], red: ["Aurora", "Pantheon", "Akali", "Xayah", "Lulu"] } };
-    const byDay = new Map([["2026-11-14", [e]]]);
-    const r = { DT: "2026-11-15 01:00:00", A1: "Lulu", A2: "Xayah", A3: "Pantheon", A4: "Akali", A5: "Aurora", B1: "Nocturne", B2: "Yunara", B3: "Neeko", B4: "Gwen", B5: "Twisted Fate",
-                AB1: "Nautilus", AB2: "Skarner", BB1: "Rell" };
-    const m = matchDraftOrderRow(r, byDay), miss = matchDraftOrderRow({ ...r, A1: "Ahri" }, byDay);
-    return eq([m && m.id, m && m.order.f, m && m.order.rp[0], m && m.order.bp[1], m && m.order.rb.length, miss], ["po1", "red", normChamp("Lulu"), normChamp("Yunara"), 2, null]);
   });
   t("First Selection: what the choosing team took follows from who picked first", () =>
     eq([fsTook("blue", "blue"), fsTook("red", "blue"), fsTook(null, "red"), fsTook("red", null)], ["first pick", "side", null, null]));
