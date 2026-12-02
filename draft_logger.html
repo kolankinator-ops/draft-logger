@@ -2745,7 +2745,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.01-b229";
+const BUILD_VERSION = "2026.12.01-b231";
 const BUILD_KEY = "draftlogger_build_v1";
 const ERRLOG_KEY = "draftlogger_errors_v1";
 
@@ -9320,13 +9320,19 @@ async function fillDraftOrders(since, until) {
 // Runs on its own: the first time back to the start of 2026, then every 12
 // hours over the last three weeks. A refusal waits an hour before trying again.
 async function draftOrderTick() {
+  // What's already stored is read first, every time: a lookup that's waiting
+  // out a refusal used to return before this, so stored pick orders and VOD
+  // links went missing from the screen for that hour.
+  const had = !!_dOrders;
+  await loadDraftOrders();
+  if (!had) { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }
   if (isTestCopy()) return;
   let st = {}; try { st = JSON.parse(localStorage.getItem(DORDER_STATE_KEY) || "{}") || {}; } catch (e) {}
   // VOD links came later: one fresh pass back to January picks them up for
   // games whose pick order was already stored.
   if (st.vx !== 1) st = { vx: 1 };
   if (st.nextTry && Date.now() < st.nextTry) return;
-  if (st.at && Date.now() - st.at < DORDER_EVERY_MS) { await loadDraftOrders(); return; }
+  if (st.at && Date.now() - st.at < DORDER_EVERY_MS) return;
   const today = new Date().toISOString().slice(0, 10);
   // A first fill that was cut off resumes from the last day it reached.
   const since = st.backfilled ? new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10) : (st.resume || DRAFT_ORDER_FROM);
@@ -9337,6 +9343,9 @@ async function draftOrderTick() {
   if (r.added) { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }
 }
 setTimeout(() => { loadDraftOrders().then(() => { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }); }, 1500);
+// Stored pick orders and VOD links are read straight away; the Leaguepedia
+// lookup itself waits a little after startup.
+setTimeout(() => { loadDraftOrders().then(() => { try { const a = document.querySelector(".screen.active"); if (a && a.id === "screen-mhistory") renderMatchHistory(); } catch (e) {} }); }, 0);
 setTimeout(() => { draftOrderTick(); }, 20000);
 setInterval(() => { if (document.visibilityState === "visible") draftOrderTick(); }, 30 * 60 * 1000);
 
@@ -9861,6 +9870,7 @@ async function mhPaintVod() {
   const el = document.getElementById("mh-player"); if (!el || !_mhVod) return;
   const cur = _mhVod, e = _mhById.get(cur.id) || loadAllGameDataWithPreseason().find(x => x.id === cur.id);
   if (!e) { mhCloseVod(); return; }
+  if (!_dOrders) { await loadDraftOrders(); if (!_mhVod || _mhVod.id !== cur.id) return; }
   const L = mhVodLinks(e);
   let url = cur.at === "game" ? (L.game || L.full || L.draft) : (L.draft || L.game || L.full);
   const title = `${e.blueTeam} vs ${e.redTeam}${e.gameNumber ? " \u00B7 G" + e.gameNumber : ""} \u00B7 <span style="color:var(--muted);">${e.league || ""} ${new Date(localDayKey(e.date) + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" })}</span>`;
@@ -9876,7 +9886,7 @@ async function mhPaintVod() {
   }
   if (!url) {
     const q = encodeURIComponent(`${e.blueTeam} vs ${e.redTeam} ${e.league || ""} game ${e.gameNumber || 1}`);
-    el.innerHTML = bar("") + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">No VOD on Leaguepedia yet. <a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener" style="color:var(--blue);">Search YouTube \u2197</a></div>`;
+    el.innerHTML = bar("") + `<div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">No VOD link stored for this game. <a href="https://www.youtube.com/results?search_query=${q}" target="_blank" rel="noopener" style="color:var(--blue);">Search YouTube \u2197</a></div>`;
     return;
   }
   const p = vodParse(url), open = `<a href="${url.replace(/"/g, "&quot;")}" target="_blank" rel="noopener">Open \u2197</a>`;
@@ -29918,14 +29928,27 @@ async function pushFileToGitHub(token, repo, filePath, content, message, headers
     if (getRes.ok) { sha = (await getRes.json()).sha; }
     else if (getRes.status !== 404) throw new Error("GitHub API error " + getRes.status);
   }
-  const putRes = await fetch(apiBase, {
-    method: "PUT",
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ message, content, ...(sha ? { sha } : {}) })
-  });
-  if (!putRes.ok) {
+  // GitHub sometimes answers a large upload with a 500 (or 502/503) and no
+  // reason, and sometimes the file went in anyway. On those, wait, check what
+  // the repo now holds, and either stop (it's there) or upload again with the
+  // repo's current sha. Up to three tries.
+  const dir = filePath.replace(/[^/]+$/, ""), name = filePath.split("/").pop();
+  let mine = null;
+  for (let attempt = 1; ; attempt++) {
+    const putRes = await fetch(apiBase, {
+      method: "PUT",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ message, content, ...(sha ? { sha } : {}) })
+    });
+    if (putRes.ok) return;
     const err = await putRes.json().catch(() => ({}));
-    throw new Error(err.message || "Push failed: " + putRes.status);
+    if (putRes.status < 500 || attempt >= 3) throw new Error((err.message || "Push failed") + " (" + putRes.status + (attempt > 1 ? `, after ${attempt} tries` : "") + ")");
+    setGhStatus(`GitHub answered ${putRes.status}; checking and retrying\u2026`, "var(--muted)");
+    await new Promise(r => setTimeout(r, 4000 * attempt));
+    const now = (await fetchRepoShas(repo, dir, headers))[name];
+    if (mine === null) { try { mine = await gitBlobSha(b64ToBytes(content)); } catch (e) { mine = ""; } }
+    if (now && mine && now === mine) return;   // the earlier try went through
+    sha = now || sha;
   }
 }
 
@@ -29996,7 +30019,7 @@ async function pushToGitHub(force) {
      "scope-summary","dimfit-results","patch-coverage","bankroll-display","pnl-display",
      "comp-readiness","states-panel","lpl-proxy-status","caveat-results","delivery-results",
      "noteconsist-results","sync-queue","review-breakdown","gh-status","league-filter-list",
-     "auto-log-status","bl-count","build-checks","ro-body","ro-leagues","dr-body","dr-sources","dr-filter"]
+     "auto-log-status","bl-count","build-checks","ro-body","ro-leagues","dr-body","dr-sources","dr-filter","mh-player","mh-list"]
       .forEach(id => { const el = clone.querySelector("#" + id); if (el) el.innerHTML = ""; });
     // Any stray iframe or transient pill, wherever it ended up.
     clone.querySelectorAll("iframe").forEach(f => f.remove());
