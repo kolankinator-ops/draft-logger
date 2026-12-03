@@ -2710,7 +2710,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.02-b234";
+const BUILD_VERSION = "2026.12.03-b235";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -8745,7 +8745,7 @@ function mhGames() {
   // Rewatch queue: keep whole series where any game still needs something.
   const need = (document.getElementById("mh-need") || {}).value || "";
   if (need) {
-    const ctx = { reviews: loadReviews(), close: loadCloseness(), fs: loadFirstSel() };
+    const ctx = { reviews: loadReviews(), close: loadCloseness(), fs: loadFirstSel(), fsc: loadFsChoice() };
     const want = new Set();
     for (const row of out) {
       const e = { ...row.e, gameNumber: row.e.gameNumber || row.gameNum };
@@ -9479,6 +9479,17 @@ function mhDraftOrderHtml(e) {
 const FS_KEY = "draftlogger_first_selection_v1";   // synced: { gameId: "blue" | "red" }, the side that had the choice
 function loadFirstSel() { try { return JSON.parse(localStorage.getItem(FS_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveFirstSel(f) { localStorage.setItem(FS_KEY, JSON.stringify(f)); try { requestSync(); } catch (e) {} }
+// What the team with the choice took: the side, or the pick order (which can
+// mean picking second). Neither follows from who picked first, so you enter it.
+const FS_CHOICE_KEY = "draftlogger_first_selection_choice_v1";   // synced: { gameId: "side" | "order" }
+function loadFsChoice() { try { return JSON.parse(localStorage.getItem(FS_CHOICE_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function fsChoiceOf(e, store) { const v = (store || loadFsChoice())[e.id]; return v === "side" || v === "order" ? v : null; }
+function setFsChoice(id, v) {
+  const st = loadFsChoice();
+  if (st[id] === v) delete st[id]; else st[id] = v;
+  localStorage.setItem(FS_CHOICE_KEY, JSON.stringify(st)); try { requestSync(); } catch (e) {}
+}
+function mhFsChoice(id, v) { setFsChoice(id, v); mhRepaint(id); }
 function fsTook(chooser, first) { return !chooser || !first ? null : chooser === first ? "first pick" : "side"; }
 // The game before this one in the same series (same day, same two teams).
 function fsPrevGame(e) {
@@ -9513,11 +9524,21 @@ function mhFirstSelHtml(e) {
   const veiled = c && (c.how === "rule" || (c.how === "lp" && Number(e.gameNumber) > 1)) && !spoilersOn();
   if (veiled) c = null;
   const btn = (side, label) => `<button onclick="mhFirstSel('${id}','${side}')" class="${c && c.side === side ? "on" : ""} ${side === "blue" ? "b" : "r"}">${label}</button>`;
-  const took = c && o ? fsTook(c.side, o.f) : null;
-  const team = s => s === "blue" ? e.blueTeam : e.redTeam;
+  const ch = fsChoiceOf(e);
+  const team = s => s === "blue" ? e.blueTeam : e.redTeam, other = s => s === "blue" ? "red" : "blue";
+  const chBtn = (v, label) => `<button onclick="mhFsChoice('${id}','${v}')" class="${ch === v ? "on" : ""}">${label}</button>`;
+  let took = "";
+  if (c && ch) {
+    const me = c.side, them = other(me), pos = s => !o ? "" : o.f === s ? "first" : "second";
+    took = ch === "side"
+      ? `${team(me)} took <b>${me} side</b>${o ? `; ${team(them)} then picked ${pos(them)}` : ""}.`
+      : `${team(me)} took <b>${o ? pos(me) + " pick" : "the pick order"}</b>; ${team(them)} then took ${them} side.`;
+  }
   return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">First Selection: who had the choice?${c && c.how === "rule" ? " (the previous game's loser; tap to change)" : c && c.how === "lp" ? " (from Leaguepedia; tap to change)" : veiled ? " (filled in; hidden while winners are hidden, since it names the previous game's loser)" : ""}</div>
     <div class="mh-draft">${btn("blue", e.blueTeam)}${btn("red", e.redTeam)}</div>
-    ${took ? `<div style="font-size:11px;margin-top:4px;">${team(c.side)} took <b>${took === "first pick" ? "first pick" : "the side"}</b> (${c.side} side, picked ${o.f === c.side ? "first" : "second"}).</div>` : ""}`;
+    <div style="font-size:11px;color:var(--muted);margin:6px 0 4px;">What did they choose?</div>
+    <div class="mh-draft">${chBtn("order", "Pick order")}${chBtn("side", "Side")}</div>
+    ${took ? `<div style="font-size:11px;margin-top:4px;">${took}</div>` : ""}`;
 }
 
 // ── Rewatch queue ────────────────────────────────────────────────────────────
@@ -9528,7 +9549,7 @@ function gameNeeds(e, ctx) {
   const out = [];
   if (Object.keys((ctx.reviews[e.id]) || {}).length < 10) out.push("ranks");
   if (!ctx.close[e.id]) out.push("closeness");
-  if (!fsChooserOf(e, ctx.fs)) out.push("First Selection");
+  if (!fsChooserOf(e, ctx.fs) || !fsChoiceOf(e, ctx.fsc)) out.push("First Selection");
   return out;
 }
 
@@ -26424,6 +26445,7 @@ function syncSettingsKeys() {
     flexPicks:       FLEX_KEY,
     pickOrders:      DORDER_MANUAL_KEY,
     firstSelection:  FS_KEY,
+    firstSelChoice:  FS_CHOICE_KEY,
     closeness:       CLOSE_KEY,
     laneSolo:        SOLO_KEY,
     hiddenLeagues:   HIDDEN_LEAGUES_KEY,
