@@ -489,6 +489,15 @@
   .mh-solo-c b { min-width:14px;text-align:center;color:var(--muted); } .mh-solo-c b.on { color:var(--text); }
   .do-bans { display:flex;gap:4px;flex-wrap:wrap; }
   .do-bans input { width:84px;font-size:11px;padding:3px 5px;border-radius:5px;border:1px solid var(--border);background:var(--surface2);color:var(--text); }
+  .ag-top { display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px; }
+  .ag-top input, .ag-top select { flex:1;min-width:110px;font-size:12px;padding:5px 8px; }
+  .ag-sides { display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap; }
+  .ag-side { flex:1;min-width:240px;border-left:3px solid;padding-left:8px;display:flex;flex-direction:column;gap:4px; }
+  .ag-side > input { font-size:12px;padding:5px 8px; }
+  .ag-row { display:flex;gap:4px;align-items:center; }
+  .ag-row span { width:52px;flex:none;font-size:11px;color:var(--muted); }
+  .ag-row input { flex:1;min-width:0;font-size:12px;padding:4px 6px; }
+  .ag-swap { align-self:center;font-size:14px;padding:4px 8px; }
   .mh-acts { margin-left:auto;display:flex;align-items:center;gap:4px;flex:none; }
   .mh-vbtn { flex:none;font-size:11px;padding:3px 7px;border-radius:5px;cursor:pointer;background:none;border:1px solid var(--border);color:var(--muted); }
   .mh-vbtn.has { color:var(--text); }
@@ -865,7 +874,11 @@
     </select>
     <span id="mh-patch"></span>
   </div>
-  <div id="mh-count" style="font-size:11px;color:var(--muted);margin-bottom:8px;"></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+    <div id="mh-count" style="font-size:11px;color:var(--muted);"></div>
+    <button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;flex:none;" onclick="mhAddOpen()">+ Add a game</button>
+  </div>
+  <div id="mh-add"></div>
   <div id="mh-player"></div>
   <div id="mh-list"></div>
 </div>
@@ -1715,6 +1728,9 @@
       <option value="amp">Amplification</option>
       <option value="underdog">Worst as underdog</option>
       <option value="presence">Presence %</option>
+      <option value="banned">Most banned</option>
+      <option value="draftpres">Picked or banned</option>
+      <option value="g1pres">Game 1 presence</option>
       <option value="side">Side bias</option>
       <option value="flex">Most flexed</option>
       <option value="alpha">A–Z</option>
@@ -2710,7 +2726,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.03-b236";
+const BUILD_VERSION = "2026.12.03-b239";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -6357,6 +6373,64 @@ function exportChampionCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+// ── Bans and draft presence ──────────────────────────────────────────────────
+// From games whose pick order has bans: the ones you enter, and the ones kept
+// from before. Rates are over those games only, aged like picks (last season
+// counts half). Fearless: in a series where no champion was picked twice, a
+// champion picked in an earlier game is locked out for the rest of it, so
+// "when available" leaves those games out, and Game 1s show who's taken
+// first while the whole pool is open.
+function champDraftStats(pool) {
+  pool = pool || loadAllGameData();
+  const cur = currentRatingSeason(), m = {};
+  let G = 0, G1 = 0;
+  const at = c => m[c] || (m[c] = { p: 0, b: 0, b1: 0, locked: 0, pb1: 0 });
+  // Series: same day, same two teams, in game order.
+  const series = new Map();
+  for (const e of pool) {
+    if (e.isStandaloneBet) continue;
+    const k = String(e.date || "").slice(0, 10) + "|" + [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
+    (series.get(k) || series.set(k, []).get(k)).push(e);
+  }
+  for (const games of series.values()) {
+    games.sort((a, b) => (Number(a.gameNumber) || 0) - (Number(b.gameNumber) || 0));
+    const picksOf = e => [...(e.champions?.blue || []), ...(e.champions?.red || [])].map(normChamp).filter(Boolean);
+    const all = games.flatMap(picksOf);
+    const fearless = games.length > 1 && new Set(all).size === all.length;
+    const before = new Set();
+    games.forEach((e, gi) => {
+      const o = draftOrderOf(e);
+      const bans = o ? [...(o.bb || []).map((c, i) => [c, i]), ...(o.rb || []).map((c, i) => [c, i])].filter(([c]) => c) : [];
+      if (bans.length) {
+        const w = ratingAge(e, cur), first = gi === 0;
+        G += w; if (first) G1 += w;
+        const seen = new Set();
+        for (const c of picksOf(e)) { at(c).p += w; seen.add(c); }
+        for (const [raw, i] of bans) { const c = normChamp(raw); if (!c) continue; at(c).b += w; if (i < 3) at(c).b1 += w; seen.add(c); }
+        if (first) for (const c of seen) at(c).pb1 += w;
+        if (fearless) for (const c of before) at(c).locked += w;
+      }
+      for (const c of picksOf(e)) before.add(c);
+    });
+  }
+  return { G, G1, m };
+}
+function champDraftStripHtml(champId, ds) {
+  const d = ds && ds.m[champId];
+  if (!ds || !ds.G || !d || (!d.p && !d.b)) return "";
+  const pc = (a, n) => n > 0 ? Math.round(a / n * 100) + "%" : "\u2014";
+  const avail = ds.G - d.locked;
+  const cell = (label, val, sub) => `<div style="background:var(--bg);border-radius:5px;padding:5px 8px;font-size:11px;">
+      <span style="color:var(--muted);">${label}</span><b style="float:right;">${val}</b>
+      <div style="color:var(--muted);font-size:10px;">${sub}</div></div>`;
+  return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+    ${cell("Ban rate", pc(d.b, ds.G), `${Math.round(d.b)} bans \u00B7 ${d.b ? pc(d.b1, d.b) + " in phase 1" : "none"}`)}
+    ${cell("Presence", pc(d.p + d.b, ds.G), `picked or banned \u00B7 ${Math.round(ds.G)}g with bans`)}
+    ${cell("When available", pc(d.p + d.b, avail), d.locked ? `fearless: locked out of ${Math.round(d.locked)}g` : "never locked out")}
+    ${cell("Game 1s", pc(d.pb1, ds.G1), `presence with the full pool \u00B7 ${Math.round(ds.G1)}g`)}
+  </div>`;
+}
+
 function renderChampions() {
   { const _sc = document.getElementById("champ-scope"); if (_sc) _sc.innerHTML = loadingNoteHtml() + scopeBannerHtml(); }
   const el      = document.getElementById("champion-list");
@@ -6375,6 +6449,7 @@ function renderChampions() {
   const pool = champPool();
   const { champMap, matchupMap, crossMap } = buildChampionData(pool);
   const poolGames = champPoolGameCount(pool);
+  const draftStats = champDraftStats(pool);
 
   // Seed with the full roster so champions nobody picked still appear. The list
   // was built from the data alone, which meant "not picked" and "doesn't exist"
@@ -6382,6 +6457,7 @@ function renderChampions() {
   const rosterIds = (_champAttrs && Object.keys(_champAttrs)) || [];
   const fullMap = {};
   for (const id of rosterIds) fullMap[id] = { roles: {}, _unpicked: true };
+  for (const id of Object.keys(draftStats.m)) if (!fullMap[id]) fullMap[id] = { roles: {}, _unpicked: true };
   for (const [id, data] of Object.entries(champMap)) fullMap[id] = data;
 
   let champs = Object.entries(fullMap)
@@ -6418,7 +6494,7 @@ function renderChampions() {
     // A champion with no games has no value on any of these measures, so it
     // sinks — except under Least seen, where zero is the whole point.
     const ua = !!a[1]._unpicked, ub = !!b[1]._unpicked;
-    if (ua !== ub && sortMode !== "leastseen") return ua ? 1 : -1;
+    if (ua !== ub && !["leastseen", "banned", "draftpres", "g1pres"].includes(sortMode)) return ua ? 1 : -1;
     const ka = sortKey(a), kb = sortKey(b);
     switch(sortMode) {
       case "winrate":  return kb.wr - ka.wr;
@@ -6430,6 +6506,9 @@ function renderChampions() {
       // count break toward the higher win rate rather than alphabetically.
       case "leastseen": return ka.total - kb.total || kb.wr - ka.wr;
       case "presence": return kb.total - ka.total;   // same ordering, shown as a rate
+      case "banned": { const g = id => (draftStats.m[id] || {}).b || 0; return g(b[0]) - g(a[0]) || kb.total - ka.total; }
+      case "draftpres": { const g = id => { const x = draftStats.m[id]; return x ? x.p + x.b : 0; }; return g(b[0]) - g(a[0]) || kb.total - ka.total; }
+      case "g1pres": { const g = id => (draftStats.m[id] || {}).pb1 || 0; return g(b[0]) - g(a[0]) || kb.total - ka.total; }
       case "side": {
         const sg = ([, d]) => { const t = champTotals(d, roleFilter);
           return (t.blueN >= 5 && t.redN >= 5) ? Math.abs(t.blueW / t.blueN - t.redW / t.redN) : -1; };
@@ -6514,7 +6593,8 @@ function renderChampions() {
                : '<div style="width:26px;"></div>'}
         <div style="flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${champDisplay(champId)}</div>
         <div style="font-size:11px;color:var(--muted);flex:none;">not picked${
-          roleFilter === "all" ? "" : " " + (ROLE_DISPLAY[roleFilter] || roleFilter).toLowerCase()}</div>
+          roleFilter === "all" ? "" : " " + (ROLE_DISPLAY[roleFilter] || roleFilter).toLowerCase()}${(() => {
+          const d = draftStats.m[champId]; return d && d.b && draftStats.G ? ` \u00B7 banned ${Math.round(d.b / draftStats.G * 100)}% (${Math.round(d.b)})` : ""; })()}</div>
       </div>`;
     }
 
@@ -6558,7 +6638,7 @@ function renderChampions() {
         </div>`;
       })();
 
-    const _swingStrip = swingHtml;   // placed above the role cards
+    const _swingStrip = champDraftStripHtml(champId, draftStats) + swingHtml;   // placed above the role cards
     const roleCards = roles.map(([role, rd]) => {
       // Keep the numeric value for the colour thresholds and a formatted string
       // for display — conflating the two silently broke both.
@@ -8921,6 +9001,7 @@ function renderMatchHistory() {
           hide ? `<span style="color:var(--muted);font-weight:400;font-size:11px;">${games.length} game${games.length === 1 ? "" : "s"}</span>`
                : `${wA}–${wB}`}</span>
         <span style="font-size:10px;color:var(--muted);flex:none;">${patchLabel(first)}</span>
+        ${seasonEditable(first) && games.length < 5 ? `<button class="mh-vbtn" title="Add the next game of this series" onclick="mhAddToSeries('${String(first.blueTeam).replace(/\\/g, "").replace(/'/g, "\\'")}','${String(first.redTeam).replace(/\\/g, "").replace(/'/g, "\\'")}','${day}','${String(league).replace(/'/g, "\\'")}',${Math.max(...games.map(g => g.gameNum || 0)) + 1})">+ G${Math.max(...games.map(g => g.gameNum || 0)) + 1}</button>` : ""}
       </div>
       ${games.map(({ e, bc, rc, gameNum }) => {
         const blueWon = e.actualWinner === "blue", noResult = e.actualWinner !== "blue" && e.actualWinner !== "red";
@@ -9027,10 +9108,168 @@ function mhRemovedHtml() {
       <button class="btn btn-ghost" style="font-size:11px;padding:3px 9px;flex:none;" onclick="restoreRemovedGame('${id}')">Bring back</button></div>`).join("")}
     <div style="color:var(--muted);font-size:11px;margin-top:6px;">A game you bring back is fetched again from Riot within a minute or two while the site is open.</div></div></details>`;
 }
+// ── Add a game by hand ───────────────────────────────────────────────────────
+// For LPL (Riot has the matchups but not the games) and any game the feed
+// missed. Starters are filled in for you: from the team's nearest game in your
+// data around that date, or from Rosters when there's none. Saved as your own
+// game, so an import never changes or duplicates it.
+let _addGame = null;   // the form's state while open
+const AG_ROLES = ["Top", "Jungle", "Mid", "Bot", "Support"];
+// A typed champion name to the key your data uses: matched against every
+// champion in your games and the game's roster, ignoring case, spaces and
+// punctuation ("ksante", "K'Sante", "Kai Sa", "wukong"). Unknown → null.
+let _champLook = null;
+function champLookup(text) {
+  const t = norm2(text); if (!t) return null;
+  if (!_champLook || _champLook.k !== _allGamesKey) {
+    const m = new Map();
+    const add = k => { if (!k) return; for (const v of [k, champDisplay(k)]) { const n = norm2(v); if (n && !m.has(n)) m.set(n, k); } };
+    for (const e of loadAllGameDataWithPreseason()) for (const c of [...(e.champions?.blue || []), ...(e.champions?.red || [])]) add(normChamp(c));
+    try { for (const k of Object.keys(_champAttrs || {})) add(k); } catch (e) {}
+    _champLook = { k: _allGamesKey, m };
+  }
+  return _champLook.m.get(t) || _champLook.m.get(norm2(normChamp(text))) || null;
+}
+function agTeamsDatalist() {
+  const t = new Set(), l = new Set();
+  for (const e of loadAllGameDataWithPreseason()) { if (e.blueTeam) t.add(e.blueTeam); if (e.redTeam) t.add(e.redTeam); if (e.league) l.add(resolveLeague(e.league) || e.league); }
+  const o = s => [...s].sort().map(n => `<option value="${String(n).replace(/"/g, "&quot;")}">`).join("");
+  return `<datalist id="ag-teams">${o(t)}</datalist><datalist id="ag-leagues">${o(l)}</datalist>`;
+}
+// The team's five as of a date: its nearest game within two months (earlier
+// ones first), otherwise your Rosters lineup.
+function agStarters(team, date) {
+  const k = teamKey(resolveTeam(team || "")); if (!k) return null;
+  const day = Date.parse(String(date || localDateStr()) + "T12:00:00");
+  let best = null, bestD = Infinity;
+  for (const e of loadAllGameDataWithPreseason()) {
+    for (const side of ["blue", "red"]) {
+      if (teamKey(side === "blue" ? e.blueTeam : e.redTeam) !== k) continue;
+      const p = e.players?.[side] || []; if (p.filter(Boolean).length < 5) continue;
+      const d = Date.parse(String(e.date || "").slice(0, 10) + "T12:00:00") - day;
+      const dist = Math.abs(d) + (d > 0 ? 3 * 864e5 : 0);   // a game before the date wins a near tie
+      if (dist < bestD && Math.abs(d) <= 62 * 864e5) { bestD = dist; best = p.slice(0, 5); }
+    }
+  }
+  if (best) return best;
+  try {
+    const r = loadRosters(), base = rosterBaseline(), key = rosterFindTeam(r, base, team), t = key && rosterTeam(r, base, key);
+    if (t) { const names = ROSTER_ROLES.map(ro => (t.lineup[ro] || {}).n || ""); if (names.some(Boolean)) return names; }
+  } catch (e) {}
+  return null;
+}
+function mhAddOpen(prefill) {
+  _addGame = { date: localDateStr(), league: "", game: 1, blue: "", red: "", players: { blue: ["", "", "", "", ""], red: ["", "", "", "", ""] },
+               champs: { blue: ["", "", "", "", ""], red: ["", "", "", "", ""] }, winner: null, msg: "", ...(prefill || {}) };
+  agFillStarters("blue"); agFillStarters("red");
+  mhAddPaint();
+  try { document.getElementById("mh-add").scrollIntoView({ block: "nearest" }); } catch (e) {}
+}
+// "+ G3" on a series: same day, teams and league, the next game number.
+function mhAddToSeries(blue, red, date, league, n) { mhAddOpen({ blue, red, date, league, game: n }); }
+function mhAddClose() { _addGame = null; mhAddPaint(); }
+function agFillStarters(side) {
+  const a = _addGame; if (!a) return;
+  if (a.players[side].some(Boolean)) return;   // never over what you typed
+  const s = agStarters(side === "blue" ? a.blue : a.red, a.date);
+  if (s) a.players[side] = s.map(x => x || "");
+}
+function agSet(field, value) {
+  const a = _addGame; if (!a) return;
+  if (field === "blue" || field === "red") {
+    a[field] = value; a.players[field] = ["", "", "", "", ""]; agFillStarters(field); mhAddPaint(); return;
+  }
+  if (field === "date") { a.date = value; for (const s of ["blue", "red"]) { a.players[s] = ["", "", "", "", ""]; agFillStarters(s); } mhAddPaint(); return; }
+  a[field] = field === "game" ? Number(value) || 1 : value;
+}
+function agCell(kind, side, i, v) { if (_addGame) _addGame[kind][side][i] = v; }
+function agWinner(side) { if (!_addGame) return; _addGame.winner = _addGame.winner === side ? null : side; mhAddPaint(); }
+function agSwap() {
+  const a = _addGame; if (!a) return;
+  [a.blue, a.red] = [a.red, a.blue];
+  [a.players.blue, a.players.red] = [a.players.red, a.players.blue];
+  [a.champs.blue, a.champs.red] = [a.champs.red, a.champs.blue];
+  if (a.winner) a.winner = a.winner === "blue" ? "red" : "blue";
+  mhAddPaint();
+}
+// Everyone who has played for a team, most recent first: the suggestions under
+// that side's player boxes.
+function agTeamPlayers(team) {
+  const k = teamKey(resolveTeam(team || "")); if (!k) return [];
+  const last = new Map();
+  for (const e of loadAllGameDataWithPreseason()) for (const side of ["blue", "red"]) {
+    if (teamKey(side === "blue" ? e.blueTeam : e.redTeam) !== k) continue;
+    const d = String(e.date || "").slice(0, 10);
+    for (const n of e.players?.[side] || []) if (n && (!last.has(n) || last.get(n) < d)) last.set(n, d);
+  }
+  return [...last].sort((a, b) => a[1] < b[1] ? 1 : -1).map(x => x[0]);
+}
+function mhAddPaint() {
+  const el = document.getElementById("mh-add"); if (!el) return;
+  const a = _addGame;
+  if (!a) { el.innerHTML = ""; return; }
+  const q = v => String(v || "").replace(/"/g, "&quot;");
+  const col = s => s === "blue" ? "var(--blue)" : "var(--red)";
+  const side = s => `<div class="ag-side" style="border-color:${col(s)};">
+      <input list="ag-teams" value="${q(a[s])}" placeholder="${s === "blue" ? "Blue" : "Red"} side team" onchange="agSet('${s}',this.value)" style="font-weight:600;">
+      ${AG_ROLES.map((r, i) => `<div class="ag-row"><span>${r}</span>
+        <input list="ag-players-${s}" value="${q(a.players[s][i])}" placeholder="player" oninput="agCell('players','${s}',${i},this.value)">
+        <input list="do-champs" value="${q(a.champs[s][i])}" placeholder="champion" oninput="agCell('champs','${s}',${i},this.value)"></div>`).join("")}
+    </div>`;
+  el.innerHTML = `<div class="card" style="margin-bottom:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><b style="font-size:13px;">Add a game</b><button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;" onclick="mhAddClose()">Close</button></div>
+    <div class="ag-top">
+      <input type="date" value="${q(a.date)}" onchange="agSet('date',this.value)">
+      <input list="ag-leagues" value="${q(a.league)}" placeholder="League" oninput="agSet('league',this.value)">
+      <select onchange="agSet('game',this.value)">${[1, 2, 3, 4, 5].map(n => `<option value="${n}"${a.game === n ? " selected" : ""}>Game ${n}</option>`).join("")}</select>
+    </div>
+    <div class="ag-sides">${side("blue")}<button class="btn btn-ghost ag-swap" onclick="agSwap()" title="Swap sides">⇄</button>${side("red")}</div>
+    <div style="font-size:11px;color:var(--muted);margin:4px 0;">Starters are filled in from the team's nearest game (or Rosters); change any that are wrong.</div>
+    <div class="mh-draft" style="margin:8px 0;"><span style="font-size:12px;margin-right:4px;">Winner:</span>
+      <button class="b${a.winner === "blue" ? " on" : ""}" onclick="agWinner('blue')">${a.blue || "Blue"}</button>
+      <button class="r${a.winner === "red" ? " on" : ""}" onclick="agWinner('red')">${a.red || "Red"}</button></div>
+    <div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-primary" style="font-size:12px;padding:6px 14px;" onclick="mhAddSave()">Save game</button>
+      <span id="ag-msg" style="font-size:11px;color:#ff4d5e;">${a.msg || ""}</span></div>
+    ${agTeamsDatalist()}${doChampDatalist()}
+    ${["blue", "red"].map(s => `<datalist id="ag-players-${s}">${agTeamPlayers(a[s]).map(n => `<option value="${q(n)}">`).join("")}</datalist>`).join("")}
+  </div>`;
+}
+function mhAddSave() {
+  const a = _addGame; if (!a) return;
+  const fail = t => { a.msg = t; const m = document.getElementById("ag-msg"); if (m) m.textContent = t; };
+  const blue = String(a.blue || "").trim(), red = String(a.red || "").trim();
+  if (!blue || !red) return fail("Enter both teams.");
+  if (!a.date) return fail("Pick the date.");
+  if (!a.winner) return fail("Tap the winner.");
+  const champs = {}, bad = [];
+  const unknown = [];
+  for (const s of ["blue", "red"]) champs[s] = a.champs[s].map((c, i) => {
+    const t = String(c || "").trim(); if (!t) { bad.push(`${s} ${AG_ROLES[i]}`); return ""; }
+    const k = champLookup(t); if (!k) unknown.push(t);
+    return k || "";
+  });
+  if (bad.length) return fail("Champion missing: " + bad.join(", ") + ".");
+  if (unknown.length) return fail("Not a champion I know: " + unknown.join(", ") + ".");
+  const league = String(a.league || "").trim();
+  const entry = {
+    id: "hand_" + Date.now(), date: a.date, league, eventContext: "", gameNumber: a.game,
+    blueTeam: blue, redTeam: red, champions: champs,
+    players: { blue: a.players.blue.map(x => String(x || "").trim()), red: a.players.red.map(x => String(x || "").trim()) },
+    actualWinner: a.winner, winnerConfidence: "verified", winnerSource: "manual",
+    isVod: true, watched: true, handEntered: true, manual: Date.now(), source: "you",
+    predWinner: null, predConf: null, bet: null, draftPref: null, skillAdv: null, execDemand: { blue: null, red: null }, notes: "",
+  };
+  const entries = loadEntries(); entries.unshift(entry); saveEntries(entries);
+  try { invalidateDerivedCaches(); requestSync(); } catch (e) {}
+  _addGame = null; mhAddPaint();
+  renderMatchHistory();
+  try { if (_mhById.has(entry.id)) mhToggleRate(entry.id); } catch (e) {}
+}
+
 function mhEditPanelHtml(e) {
   const id = mhJsId(e.id);
   const btn = (on, label, click) => `<button onclick="${click}" class="btn ${on ? "btn-primary" : "btn-ghost"}" style="font-size:12px;padding:5px 10px;">${label}</button>`;
-  return `<div style="font-size:11px;color:var(--muted);margin-bottom:6px;">Correct game ${e.gameNumber || ""}${e.manual ? ` \u00B7 <span style="color:var(--green);">corrected by you</span>` : ""}</div>
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:6px;">Correct game ${e.gameNumber || ""}${e.handEntered ? ` \u00B7 <span style="color:var(--green);">entered by you</span>` : e.manual ? ` \u00B7 <span style="color:var(--green);">corrected by you</span>` : ""}</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
       <span style="font-size:12px;margin-right:2px;">Winner:</span>
       ${btn(e.actualWinner === "blue", `${e.blueTeam} (blue)`, `mhSetWinner('${id}','blue')`)}
@@ -9416,7 +9655,9 @@ function mhDoSave() {
   DO_PICK_SLOTS.forEach((t, i) => (side(t) === "blue" ? o.bp : o.rp).push(ed.picks[i]));
   // Bans keep their slots: a ban left empty stays an empty slot, so the ones
   // entered show where they happened.
-  DO_BAN_SLOTS.forEach((t, i) => (side(t) === "blue" ? o.bb : o.rb).push(normChamp(String(ed.bans[i] || "").trim()) || null));
+  const unknown = ed.bans.filter(b => String(b || "").trim() && !champLookup(b));
+  if (unknown.length) { alert("Not a champion I know: " + unknown.join(", ")); return; }
+  DO_BAN_SLOTS.forEach((t, i) => (side(t) === "blue" ? o.bb : o.rb).push(champLookup(ed.bans[i]) || null));
   const m = loadManualOrders(); m[e.id] = o; saveManualOrders(m);
   _doEdit = null; mhRepaint(e.id);
 }
