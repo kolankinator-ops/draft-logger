@@ -2253,8 +2253,13 @@
     <input type="text" id="sync-url" placeholder="https://draft-logger-sync.you.workers.dev" style="margin-top:4px;">
     <label style="margin-top:10px;">Sync code <span style="color:var(--muted);font-weight:400;">(the SYNC_CODE secret — identical on every device)</span></label>
     <div style="display:flex;gap:8px;margin-top:4px;">
-      <input type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" id="sync-code" placeholder="your long random string" style="-webkit-text-security:disc;flex:1;">
+      <input type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" id="sync-code" placeholder="your long random string" style="-webkit-text-security:disc;flex:1;min-width:0;">
       <button class="btn btn-primary" style="white-space:nowrap;" onclick="connectSync()">Connect</button>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:6px;align-items:center;">
+      <button class="btn btn-ghost" id="sync-code-show" style="font-size:12px;padding:4px 10px;" onclick="toggleSyncCodeShown()">Show</button>
+      <button class="btn btn-ghost" style="font-size:12px;padding:4px 10px;" onclick="copySyncCode()">Copy</button>
+      <span id="sync-code-msg" style="font-size:11px;color:var(--muted);"></span>
     </div>
     <div id="sync-status" style="font-size:12px;margin-top:10px;min-height:18px;"></div>
     <div id="sync-queue" style="margin-top:8px;"></div>
@@ -2726,7 +2731,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.03-b239";
+const BUILD_VERSION = "2026.12.03-b240";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -26598,6 +26603,26 @@ function saveTodayPlan(plan) {
 const HOME_SERVER = "https://draft-logger-sync.kolankinator.workers.dev";
 function getSyncUrl()  { return (localStorage.getItem(SYNC_URL_KEY) || HOME_SERVER).replace(/\/+$/, ""); }
 function getSyncCode() { return localStorage.getItem(SYNC_CODE_KEY) || ""; }
+function toggleSyncCodeShown() {
+  const f = document.getElementById("sync-code"), b = document.getElementById("sync-code-show"); if (!f) return;
+  const shown = f.style.webkitTextSecurity === "none";
+  f.style.webkitTextSecurity = shown ? "disc" : "none";
+  if (b) b.textContent = shown ? "Show" : "Hide";
+}
+async function copySyncCode() {
+  const f = document.getElementById("sync-code"), m = document.getElementById("sync-code-msg");
+  const v = (f && f.value.trim()) || getSyncCode();
+  const say = t => { if (m) { m.textContent = t; setTimeout(() => { if (m.textContent === t) m.textContent = ""; }, 4000); } };
+  if (!v) return say("No code on this device.");
+  try { await navigator.clipboard.writeText(v); return say("Copied."); } catch (e) {}
+  // Older phone browsers: copy through a hidden box.
+  try {
+    const t = document.createElement("textarea"); t.value = v; t.setAttribute("readonly", ""); t.style.position = "fixed"; t.style.opacity = "0";
+    document.body.appendChild(t); t.select(); t.setSelectionRange(0, v.length);
+    const ok = document.execCommand("copy"); t.remove();
+    say(ok ? "Copied." : "Couldn't copy: tap Show and copy it by hand.");
+  } catch (e) { say("Couldn't copy: tap Show and copy it by hand."); }
+}
 function syncConfigured() { return !!getSyncUrl() && !!getSyncCode(); }
 
 const SYNC_COLORS = { ok:"var(--green)", busy:"var(--blue)", pending:"var(--muted)", err:"#ff4d5e", off:"var(--muted)" };
