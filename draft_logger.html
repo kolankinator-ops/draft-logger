@@ -2233,7 +2233,7 @@
       <div id="alerts-status" style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6;"></div>
     </div>
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px;font-size:12px;color:var(--muted);line-height:1.6;">
-      \u{1F916} The Polymarket bot also runs in the recorder, with the same control key. Set it up on the <a href="#" onclick="show('bot');return false;" style="color:var(--blue);">Bot</a> page.</div>
+      🤖 The Polymarket bot runs in its own Worker and uses this control key. Set it up on the <a href="#" onclick="show('bot');return false;" style="color:var(--blue);">Bot</a> page.</div>
   </div>
 
   <div class="card" style="margin-bottom:14px;">
@@ -2405,8 +2405,9 @@
 
   <div class="card" style="margin-top:14px;">
     <div class="card-title">💰 Bankroll</div>
+    <div style="font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">YOU</div>
     <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-      Set your starting bankroll and unit size. The app will suggest how many units to bet based on model confidence and market edge, and update your bankroll automatically as bet results are logged.
+      Your own bets only; the Polymarket bot has its own bankroll below. Set your starting bankroll and unit size. The app will suggest how many units to bet based on model confidence and market edge, and update your bankroll automatically as bet results are logged.
     </p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
       <div>
@@ -2462,6 +2463,16 @@
         </div>
         <button class="btn btn-primary" onclick="doDeposit()">Add to bankroll</button>
       </div>
+    </div>
+
+    <div style="border-top:2px solid var(--border);padding-top:14px;margin-top:16px;">
+      <div style="font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">🤖 THE BOT (POLYMARKET)</div>
+      <div id="bankroll-bot" style="font-size:13px;"></div>
+    </div>
+
+    <div style="border-top:2px solid var(--border);padding-top:14px;margin-top:16px;">
+      <div style="font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">COMBINED</div>
+      <div id="bankroll-combined" style="font-size:13px;"></div>
     </div>
   </div>
 
@@ -2737,7 +2748,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.06-b243";
+const BUILD_VERSION = "2026.12.09-b246";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -26310,125 +26321,93 @@ async function testRecorder() {
 
 
 // ── Polymarket bot ───────────────────────────────────────────────────────────
-// The bot itself runs in the recorder (livebar-worker 1.6), so it bets at every
-// draft lock whether or not the app is open. This page sets it up and shows
-// what it did. The app's other job: linking each upcoming Riot match to its
-// Polymarket US market, which the recorder can't do alone. A link is made only
-// when both teams match by code or name (or a pairing you confirmed);
-// anything less is listed here for you, never guessed.
+// The bot runs in its own Worker ("bettor"); the recorder tells it about each
+// draft lock, so it bets whether or not the app is open. After each draft it
+// backs the Model Lab's pick for that game on Polymarket US's game market,
+// sized with your unit scaling. Series picks are only suggestions for you.
+// Linking Riot matches to Polymarket also runs on the bettor; the app only
+// sends your team pairings and shows what happened.
 // The bot's bets never enter your own bets, bankroll or Bet Stats.
 const BOT_ALIAS_KEY = "draftlogger_bot_aliases_v1";   // synced: { polymarketTeamId: riotTeamCode }
-const PM_GATEWAY = "https://gateway.polymarket.us";
+const BOT_URL_KEY = "draftlogger_bettor_url_v1";      // synced: the bettor Worker's link
+function bettorUrl() {
+  const v = (localStorage.getItem(BOT_URL_KEY) || "").trim().replace(/\/+$/, "");
+  return /^https:\/\//.test(v) ? v : "";
+}
+function saveBettorUrl() {
+  const f = document.getElementById("bot-url"); if (!f) return;
+  localStorage.setItem(BOT_URL_KEY, f.value.trim());
+  try { requestSync(); } catch (e) {}
+  _bot = null; _botErr = null; renderBot();
+}
 let _bot = null, _botErr = null, _botBusy = false;
-let _botLink = { at: 0, linked: 0, pmOpen: 0, unlinked: [], noRiot: 0, err: null };
 function loadBotAliases() { try { return JSON.parse(localStorage.getItem(BOT_ALIAS_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function saveBotAliases(a) { localStorage.setItem(BOT_ALIAS_KEY, JSON.stringify(a)); try { requestSync(); } catch (e) {} }
-function botBase() { const url = recorderUrl(), key = recorderCtlKey(); return url && key ? { url, key } : null; }
+function botBase() { const url = bettorUrl(), key = recorderCtlKey(); return url && key ? { url, key } : null; }
 async function botCall(path, body) {
   const b = botBase();
-  if (!b) throw new Error("set the recorder link and control key in Settings first");
+  if (!b) throw new Error("set the bettor link on the Bot page, and the control key in Settings");
   const r = await fetch(b.url + path, body
     ? { method: "POST", headers: { "Content-Type": "application/json", "X-Control-Key": b.key }, body: JSON.stringify(body) }
     : { headers: { "X-Control-Key": b.key }, cache: "no-store" });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 404 && !j.settings && path === "/bot") throw new Error("the recorder is older than 1.6: paste the new livebar-worker.js on Cloudflare");
+  if (r.status === 404 && !j.settings && path === "/bot") throw new Error("that link isn't the bettor Worker");
   if (!r.ok || !j.ok) throw new Error(j.error || "HTTP " + r.status);
   return j;
 }
 async function botLoad() {
-  try { _bot = await botCall("/bot"); _botErr = null; }
-  catch (e) { _botErr = String(e.message || e); }
+  try {
+    _bot = await botCall("/bot"); _botErr = null;
+    // Your pairings live in the app (synced); the bettor gets the same set.
+    const mine = loadBotAliases(), theirs = _bot.aliases || {};
+    if (!isTestCopy() && JSON.stringify(Object.entries(mine).sort()) !== JSON.stringify(Object.entries(theirs).sort())) {
+      await botCall("/bot/aliases", { aliases: mine });
+      _bot = await botCall("/bot");
+    }
+  } catch (e) { _botErr = String(e.message || e); }
 }
 async function botSave(patch) {
   if (isTestCopy()) { _botErr = "This is a test copy: it can't change the bot."; renderBot(); return; }
   try { await botCall("/bot/settings", patch); await botLoad(); }
   catch (e) { _botErr = "Not saved: " + String(e.message || e); }
-  renderBot();
-  if (patch.on) botLinkTick(true);
+  renderBot(true);
+  renderBankrollSplit();
 }
 function botSettingFrom(id, scale) {
-  const v = Number((document.getElementById(id) || {}).value);
+  const el = document.getElementById(id); if (!el || el.value === "") return undefined;
+  const v = Number(el.value);
   return isFinite(v) ? v * (scale || 1) : undefined;
 }
 function botSaveNumbers() {
-  botSave({ unit: botSettingFrom("bot-unit"), stakeCap: botSettingFrom("bot-stakecap"),
-            lossCap: botSettingFrom("bot-losscap"), maxPrice: botSettingFrom("bot-maxprice", 0.01) });
+  botSave({ stakeCap: botSettingFrom("bot-stakecap"), lossCap: botSettingFrom("bot-losscap"),
+            maxPrice: botSettingFrom("bot-maxprice", 0.01) });
 }
-
-// Linking: Polymarket's open LoL matches against Riot's schedule.
-const _n3 = s => String(s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]/g, "");
-async function botLinkTick(force) {
-  if (isTestCopy() || !botBase()) return;
-  if (!force && Date.now() - _botLink.at < 20 * 60000) return;
-  if (!force && !(_bot && _bot.settings && _bot.settings.on)) return;
-  _botLink.at = Date.now();
-  try {
-    const pmEvents = [];
-    for (let off = 0; off < 600; off += 100) {
-      const j = await (await fetch(`${PM_GATEWAY}/v1/events?tagSlug=lol&closed=false&limit=100&offset=${off}`)).json();
-      const ev = (j && j.events) || []; pmEvents.push(...ev);
-      if (ev.length < 100) break;
-    }
-    const sd = await apiGetRaw("/getSchedule", {});
-    const riot = (((sd && sd.data) || sd || {}).schedule || {}).events || [];
-    const matches = riot.filter(e => e.type === "match" && e.state !== "completed" && e.match && e.match.id && (e.match.teams || []).length === 2);
-    const alias = loadBotAliases();
-    const links = {}, unlinked = [];
-    let noRiot = 0;
-    for (const pe of pmEvents) {
-      const m = (pe.markets || []).find(x => !x.closed && (/MONEYLINE/.test(x.sportsMarketTypeV2 || "") || x.sportsMarketType === "esports_match_winner"));
-      const pts = pe.teams || [];
-      if (!m || pts.length !== 2) continue;
-      const t = Date.parse(pe.startDate || pe.startTime);
-      const near = matches.filter(r => Math.abs(Date.parse(r.startTime) - t) <= 6 * 3600000);
-      if (!near.length) { noRiot++; continue; }
-      const codeIn = (pt, rm) => {
-        const al = alias[String(pt.id)];
-        for (const rt of rm.match.teams) {
-          if (al && al === rt.code) return rt.code;
-          if (!al && (_n3(pt.abbreviation) === _n3(rt.code) || _n3(pt.name) === _n3(rt.name) || _n3(pt.safeName) === _n3(rt.name))) return rt.code;
-        }
-        return null;
-      };
-      let hit = null;
-      for (const rm of near) {
-        const c0 = codeIn(pts[0], rm), c1 = codeIn(pts[1], rm);
-        if (c0 && c1 && c0 !== c1) { hit = { rm, codes: { [String(pts[0].id)]: c0, [String(pts[1].id)]: c1 } }; break; }
-      }
-      const longSide = (m.marketSides || []).find(s => s.long === true);
-      const longTeamId = longSide && String(longSide.teamId != null ? longSide.teamId : (longSide.team || {}).id);
-      if (!hit || !hit.codes[longTeamId]) {
-        if (t - Date.now() < 4 * 86400000) unlinked.push({ title: pe.title, start: pe.startDate, teams: pts.map(p => ({ id: String(p.id), name: p.name, abbr: p.abbreviation })),
-          options: [...new Set(near.flatMap(r => r.match.teams.map(x => x.code)))] });
-        continue;
-      }
-      const longCode = hit.codes[longTeamId], shortCode = Object.values(hit.codes).find(c => c !== longCode);
-      links[hit.rm.match.id] = { market: m.slug, longCode, shortCode, title: pe.title, start: pe.startDate };
-    }
-    if (Object.keys(links).length) await botCall("/bot/links", { links });
-    _botLink = { at: Date.now(), linked: Object.keys(links).length, pmOpen: pmEvents.length, unlinked, noRiot, err: null };
-  } catch (e) {
-    _botLink.err = String(e.message || e);
-  }
-  const a = document.querySelector(".screen.active");
-  if (a && a.id === "screen-bot") renderBot(true);
+async function botRelink() {
+  if (isTestCopy()) return;
+  try { await botCall("/bot/relink", {}); await botLoad(); }
+  catch (e) { _botErr = "Linking: " + String(e.message || e); }
+  renderBot(true);
 }
-function botSetAlias(pmId, code) {
+async function botSetAlias(pmId, code) {
   const a = loadBotAliases();
   if (code) a[pmId] = code; else delete a[pmId];
   saveBotAliases(a);
-  botLinkTick(true);
+  if (isTestCopy()) return;
+  try { await botCall("/bot/aliases", { aliases: a }); await botLoad(); }
+  catch (e) { _botErr = "Pairing not sent: " + String(e.message || e); }
+  renderBot(true);
 }
 
 // Scores and comparisons.
-function botStats(bets, unit) {
+function botStats(bets) {
   const filled = bets.filter(b => b.status === "filled");
   const settled = filled.filter(b => b.result);
   const won = settled.filter(b => b.result === "won").length;
   const staked = settled.reduce((s, b) => s + Number(b.cost || 0), 0);
   const pl = settled.reduce((s, b) => s + Number(b.payout || 0) - Number(b.cost || 0), 0);
+  const units = settled.reduce((s, b) => s + (Number(b.unit_usd) > 0 ? (Number(b.payout || 0) - Number(b.cost || 0)) / Number(b.unit_usd) : 0), 0);
   const open = filled.filter(b => !b.result);
-  return { filled: filled.length, settled: settled.length, won, staked, pl, units: unit ? pl / unit : 0,
+  return { filled: filled.length, settled: settled.length, won, staked, pl, units,
            openN: open.length, openStake: open.reduce((s, b) => s + Number(b.cost || 0), 0) };
 }
 function botYourGame(gameId) {
@@ -26465,41 +26444,55 @@ function renderBot(noFetch) {
   const el = document.getElementById("bot-body"); if (!el) return;
   if (!noFetch && !_botBusy) {
     _botBusy = true;
-    botLoad().then(() => { _botBusy = false; renderBot(true); botLinkTick(); });
+    botLoad().then(() => { _botBusy = false; renderBot(true); });
   }
   const esc = _stEsc, money = v => (v >= 0 ? "+" : "−") + "$" + Math.abs(v).toFixed(2);
+  const usd = v => "$" + Number(v || 0).toFixed(2);
   const card = (t, h) => `<div class="card" style="margin-bottom:12px;"><div class="card-title">${t}</div>${h}</div>`;
-  if (!botBase()) { el.innerHTML = card("Set up", `<div style="font-size:13px;line-height:1.6;">The bot lives in your game recorder. Set the recorder link and control key under <b>Settings → Live win bar</b> first.</div>`); return; }
+  const urlBox = `<div style="display:flex;gap:6px;margin-top:8px;"><input id="bot-url" placeholder="https://bettor.your-name.workers.dev" value="${esc(localStorage.getItem(BOT_URL_KEY) || "")}" style="flex:1;min-width:0;font-size:13px;padding:6px 8px;">
+    <button class="btn btn-primary" style="font-size:12px;padding:6px 12px;" onclick="saveBettorUrl()">Save</button></div>`;
+  if (!botBase()) {
+    el.innerHTML = card("Set up", `<div style="font-size:13px;line-height:1.6;">The bot runs in its own Cloudflare Worker, the <b>bettor</b>. Paste its link here. It uses the same control key as the recorder (${recorderCtlKey() ? "already set" : "set it under <b>Settings → Live win bar</b>"}).</div>${urlBox}`);
+    return;
+  }
   if (!_bot && !_botErr) { el.innerHTML = card("Polymarket bot", `<div class="empty">Loading…</div>`); return; }
-  if (!_bot) { el.innerHTML = card("Polymarket bot", `<div style="color:#ff4d5e;font-size:13px;">Can't reach it: ${esc(_botErr)}</div>`); return; }
-  const s = _bot.settings || {}, bets = _bot.bets || [];
-  const st = botStats(bets, s.unit);
+  if (!_bot) { el.innerHTML = card("Polymarket bot", `<div style="color:#ff4d5e;font-size:13px;">Can't reach it: ${esc(_botErr)}</div>${urlBox}`); return; }
+  const s = _bot.settings || {}, bets = _bot.bets || [], bk = _bot.bankroll || {};
+  const st = botStats(bets);
   let h = "";
 
   // Switch and status.
   h += card("\u{1F916} Polymarket bot", `
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
       <button class="btn ${s.on ? "btn-danger" : "btn-primary"}" style="font-size:14px;padding:8px 18px;" onclick="botSave({ on: ${!s.on} })">${s.on ? "⏸ Turn off" : "▶ Turn on"}</button>
-      <span style="font-size:13px;">${s.on ? `<b style="color:var(--green);">On</b>: bets at every draft lock on linked matches.` : `<b style="color:var(--muted);">Off</b>: no bets.`}</span>
+      <span style="font-size:13px;">${s.on ? `<b style="color:var(--green);">On</b>: after each draft, bets the model's pick for that game.` : `<b style="color:var(--muted);">Off</b>: no bets. Series suggestions still come in.`}</span>
     </div>
     <div style="font-size:12px;line-height:1.7;">
       ${_bot.hasKeys ? `Polymarket account: ${_bot.balanceError ? `<span style="color:#ff4d5e;">${esc(_bot.balanceError)}</span>` : botBalanceText(_bot.balance)}`
-        : `<span style="color:var(--yellow);">No Polymarket key on the recorder yet: add <code>PM_KEY_ID</code> and <code>PM_SECRET_KEY</code> as secrets on Cloudflare.</span>`}<br>
-      Open bets: ${st.openN} (${money(-st.openStake).replace("−", "")} staked) · Recorder ${esc(_bot.version)}
+        : `<span style="color:var(--yellow);">No Polymarket key on the bettor yet: add <code>PM_KEY_ID</code> and <code>PM_SECRET_KEY</code> as secrets on Cloudflare.</span>`}<br>
+      ${bk.net > 0 ? `Bot bankroll ${usd(bk.current)} (${money(bk.pl)}) · available ${usd(bk.available)} · 1 unit = <b>${usd(bk.unit)}</b>${bk.belowFloor ? ` <span style="color:var(--yellow);">(cut: below your ${s.floor}% floor)</span>` : ""}<br>`
+        : `<span style="color:var(--yellow);">No money in the bot's bankroll yet: add it under <b>Settings → Bankroll</b>. The bot doesn't bet without it.</span><br>`}
+      Open bets: ${st.openN} (${usd(st.openStake)} staked) · Bettor ${esc(_bot.version)}
     </div>
     ${_botErr ? `<div style="color:#ff4d5e;font-size:12px;margin-top:6px;">${esc(_botErr)}</div>` : ""}`);
 
-  // Settings.
+  // Limits. The bot's bankroll and units live under Settings → Bankroll.
   const inp = (id, v, label, sub) => `<label style="display:flex;flex-direction:column;gap:3px;font-size:12px;flex:1;min-width:130px;">${label}
     <input type="number" id="${id}" value="${v}" min="0" step="any" style="font-size:13px;padding:6px 8px;"><span style="font-size:10.5px;color:var(--muted);">${sub}</span></label>`;
-  h += card("Stake and limits", `<div style="display:flex;gap:10px;flex-wrap:wrap;">
-      ${inp("bot-unit", s.unit, "Stake per bet ($)", "the same every time")}
+  h += card("Limits", `<div style="display:flex;gap:10px;flex-wrap:wrap;">
       ${inp("bot-maxprice", Math.round(s.maxPrice * 100), "Price limit (¢)", "never pays more per contract")}
+      ${inp("bot-stakecap", s.stakeCap, "Stake cap ($)", "no single bet above it")}
       ${inp("bot-losscap", s.lossCap, "24-hour loss cap ($)", "open stakes count as lost")}
-      ${inp("bot-stakecap", s.stakeCap, "Stake cap ($)", "the stake can't go above it")}
     </div>
     <button class="btn btn-primary" style="margin-top:10px;font-size:12px;padding:6px 14px;" onclick="botSaveNumbers()">Save</button>
-    <div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6;">At each draft lock it backs the team the Model Lab favours to win the series (this game after the draft, the rest of the series before it, from the score so far), at the best offer, if the price is within your limit. Polymarket US only has series markets for LoL, so a long series can mean several bets on one market, sometimes on both teams.</div>`);
+    <div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6;">After each draft it backs the team the Model Lab picks for that game, on Polymarket's "Will X win Game N" market, sized with your unit scaling on the bot's own bankroll. Its bankroll, deposits and units are under <a href="#" onclick="show('settings');setTimeout(()=>{const x=document.getElementById('bankroll-bot');if(x)x.scrollIntoView({block:'center'});},200);return false;" style="color:var(--blue);">Settings → Bankroll</a>, next to yours and the two combined.</div>`);
+
+  // Series suggestions, for you to bet yourself.
+  const ser = Object.entries(_bot.series || {}).map(([id, v]) => v).sort((a, b) => b.ts - a.ts).slice(0, 12);
+  h += card("Series picks for you", ser.length ? ser.map(v => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;">
+      <span><b>${esc(v.blue)} vs ${esc(v.red)}</b> <span style="color:var(--muted);">${esc(v.league || "")} · Bo${v.bestOf} · after the Game ${v.game || "?"} draft, ${esc(v.score)} · ${new Date(v.ts).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+        <div>Model: <b>${esc(v.pick)}</b> ${Math.round(v.p * 100)}% to win the series${v.price != null ? ` · Polymarket ${(v.price * 100).toFixed(1)}¢ <span style="color:${v.p * 100 - v.price * 100 >= 0 ? "var(--green)" : "#ff4d5e"};">(${v.p * 100 - v.price * 100 >= 0 ? "+" : ""}${(v.p * 100 - v.price * 100).toFixed(1)})</span>` : ""}</div></span></div>`).join("")
+    : `<div style="font-size:12px;color:var(--muted);">None yet. After each draft in a series, the model's series pick shows here.</div>`);
 
   // Two scores, and the combined view.
   const you = botYourPL();
@@ -26521,7 +26514,7 @@ function renderBot(noFetch) {
   }
   const yRight = dis.filter(d => d.yourRight === true).length, bRight = dis.filter(d => d.b.result === "won").length;
   h += card("You vs the bot", dis.length
-    ? `<div style="font-size:12px;margin-bottom:6px;">${dis.length} game${dis.length === 1 ? "" : "s"} where you backed the other team: you right ${yRight} (game), the bot right ${bRight} (series). Money on those: you ${money(dis.reduce((s, d) => s + (d.yourPL || 0), 0))}, the bot ${money(dis.reduce((s, d) => s + (d.b.result ? Number(d.b.payout || 0) - Number(d.b.cost || 0) : 0), 0))}.</div>`
+    ? `<div style="font-size:12px;margin-bottom:6px;">${dis.length} game${dis.length === 1 ? "" : "s"} where you backed the other team: you right ${yRight}, the bot right ${bRight}. Money on those: you ${money(dis.reduce((s, d) => s + (d.yourPL || 0), 0))}, the bot ${money(dis.reduce((s, d) => s + (d.b.result ? Number(d.b.payout || 0) - Number(d.b.cost || 0) : 0), 0))}.</div>`
     : `<div style="font-size:12px;color:var(--muted);">No games yet where your side and the bot's differ.</div>`);
 
   // Bets.
@@ -26531,9 +26524,10 @@ function renderBot(noFetch) {
     const res = b.status !== "filled" ? `<span style="color:var(--muted);">${esc(b.status)}</span>`
       : !b.result ? `<span style="color:var(--yellow);">open</span>`
       : `<b style="color:${b.result === "won" ? "var(--green)" : "#ff4d5e"};">${money(Number(b.payout || 0) - Number(b.cost || 0))}</b>`;
+    const pPick = b.p_game != null ? Math.round((String(b.team).toUpperCase() === String(b.blue_code).toUpperCase() ? b.p_game : 1 - b.p_game) * 100) : null;
     return `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;">
       <span style="min-width:0;"><b>${esc(b.blue_code)} vs ${esc(b.red_code)}</b> G${b.game_number || "?"} <span style="color:var(--muted);">${esc(b.league || "")} · ${new Date(b.ts).toLocaleDateString([], { month: "short", day: "numeric" })} · ${esc(b.score || "")}</span>
-        <div>${b.team ? `backed <b>${esc(b.team)}</b> for the series` : ""}${b.p_series != null ? ` · model ${Math.round((String(b.team).toUpperCase() === String(b.blue_code).toUpperCase() ? b.p_series : 1 - b.p_series) * 100)}%` : ""}${b.price ? ` · ${(b.price * 100).toFixed(1)}¢ × ${b.qty} = $${Number(b.cost || 0).toFixed(2)}` : ""}</div>
+        <div>${b.team ? `backed <b>${esc(b.team)}</b> for the game` : ""}${pPick != null ? ` · model ${pPick}%` : ""}${b.price ? ` · ${(b.price * 100).toFixed(1)}¢${b.edge != null ? ` (${b.edge >= 0 ? "+" : ""}${Number(b.edge).toFixed(1)})` : ""}` : ""}${b.units ? ` · ${b.units}u × ${usd(b.unit_usd)}` : ""}${b.status === "filled" ? ` = ${usd(b.cost)}` : ""}</div>
         ${b.reason ? `<div style="font-size:10.5px;color:var(--muted);">${esc(b.reason)}</div>` : ""}${yours}</span>
       <span style="flex:none;text-align:right;">${res}</span></div>`;
   };
@@ -26541,25 +26535,25 @@ function renderBot(noFetch) {
   h += card(`Bets (${placed.length})`, placed.length ? placed.map(row).join("") : `<div style="font-size:12px;color:var(--muted);">None yet.</div>`);
   if (other.length) h += `<details class="card" style="margin-bottom:12px;"><summary style="cursor:pointer;font-weight:600;font-size:13px;">Skipped or failed (${other.length})</summary>${other.slice(0, 80).map(row).join("")}</details>`;
 
-  // Linking.
-  const L = _botLink, al = loadBotAliases();
+  // Linking (done by the bettor every 30 minutes).
+  const L = _bot.linkState || {}, al = loadBotAliases();
   const unl = (L.unlinked || []).map(u => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;">
       <b>${esc(u.title)}</b> <span style="color:var(--muted);">${new Date(u.start).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
       ${u.teams.map(t => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">Polymarket's <b>${esc(t.name)}</b> is
         <select onchange="botSetAlias('${esc(t.id)}', this.value)" style="width:auto;font-size:12px;padding:2px 6px;">
           <option value="">—</option>${u.options.map(c => `<option value="${esc(c)}"${al[t.id] === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></div>`).join("")}</div>`).join("");
   h += card("Matches linked to Polymarket", `<div style="font-size:12px;line-height:1.7;">
-      ${L.at ? `${L.linked} upcoming match${L.linked === 1 ? "" : "es"} linked (checked ${new Date(L.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}) · the recorder holds ${_bot.links || 0}.` : `Not checked yet on this device.`}
+      ${L.at ? `${L.linked || 0} upcoming match${L.linked === 1 ? "" : "es"} linked (checked ${new Date(L.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}) · the bettor holds ${_bot.links || 0}.` : `Not checked yet: the bettor links every 30 minutes once its schedule is on.`}
       ${L.err ? `<div style="color:#ff4d5e;">Linking failed: ${esc(L.err)}</div>` : ""}
       ${L.noRiot ? `<div style="color:var(--muted);">${L.noRiot} open Polymarket match${L.noRiot === 1 ? "" : "es"} with nothing on Riot's schedule near that time (not bet).</div>` : ""}</div>
-    <button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;margin-top:6px;" onclick="botLinkTick(true)">Check now</button>
-    <div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5;">Links refresh every 20 minutes while the bot is on and the app is open; links already sent stay on the recorder for three days. A match is linked only when both teams match Riot's by code or name, or a pairing you set below.</div>
+    <button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;margin-top:6px;" onclick="botRelink()">Check now</button>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5;">The bettor links matches on its own every 30 minutes; the app doesn't need to be open. A match is linked only when both teams match Riot's by code or name, or a pairing you set below. Links stay for three days.</div>
     ${unl ? `<div style="margin-top:8px;font-size:12px;font-weight:600;">Couldn't link (next four days)</div>${unl}` : ""}`);
   el.innerHTML = h;
 }
-setInterval(() => { try { if (botBase() && !_bot && !_botBusy) botLoad(); botLinkTick(); } catch (e) {} }, 5 * 60000);
+setInterval(() => { try { if (botBase() && !_bot && !_botBusy) botLoad(); } catch (e) {} }, 5 * 60000);
 
-setTimeout(() => { try { if (botBase() && !isTestCopy()) botLoad().then(() => botLinkTick()); } catch (e) {} }, 30000);
+setTimeout(() => { try { if (botBase() && !isTestCopy()) botLoad(); } catch (e) {} }, 30000);
 
 // ── Discord alerts (sent by the recorder) ────────────────────────────────────
 const RECORDER_CTL_KEY = "draftlogger_recorder_key_v1";
@@ -26972,6 +26966,7 @@ function syncSettingsKeys() {
     lplProxy:        LPL_PROXY_KEY,
     recorder:        RECORDER_KEY,
     botAliases:      BOT_ALIAS_KEY,
+    bettorUrl:       BOT_URL_KEY,
     recorderKey:     RECORDER_CTL_KEY,
     teamLabels:      TEAM_LABELS_KEY,
     rosters:         ROSTERS_KEY,
@@ -30217,6 +30212,78 @@ function updateBankrollDisplay() {
         </div>
       </div>`;
     })();
+  renderBankrollSplit();
+}
+
+// The bot's bankroll (kept on the bettor, apart from yours) and the two together.
+function renderBankrollSplit() {
+  const bEl = document.getElementById("bankroll-bot"), cEl = document.getElementById("bankroll-combined");
+  if (!bEl || !cEl) return;
+  const usd = v => "$" + Number(v || 0).toFixed(2), sgn = v => (v >= 0 ? "+" : "−") + "$" + Math.abs(v).toFixed(2);
+  const col = v => v >= 0 ? "var(--green)" : "#ff4d5e";
+  const tile = (v, lbl, color) => `<div style="text-align:center;background:var(--surface2);border-radius:6px;padding:8px;"><div style="font-size:17px;font-weight:700;${color ? `color:${color};` : ""}">${v}</div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">${lbl}</div></div>`;
+  let bot = null;
+  if (!botBase()) {
+    bEl.innerHTML = `<div style="color:var(--muted);">Not set up yet: the bot's bankroll appears here once the bettor is connected on the Bot page.</div>`;
+  } else if (!_bot) {
+    bEl.innerHTML = `<div style="color:var(--muted);">${_botErr ? `<span style="color:#ff4d5e;">Can't reach the bettor: ${_stEsc(_botErr)}</span>` : "Loading…"}</div>`;
+    if (!_botErr && !_botBusy) { _botBusy = true; botLoad().then(() => { _botBusy = false; renderBankrollSplit(); }); }
+  } else {
+    const st = _bot.settings || {}, bk = _bot.bankroll || {};
+    bot = bk;
+    bEl.innerHTML = `
+      ${bk.net > 0 ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+          ${tile(usd(bk.current), "Bot bankroll")}
+          ${tile(usd(bk.available), bk.open > 0 ? `Available (−${usd(bk.open)} staked)` : "Available")}
+          ${tile(sgn(bk.pl), "Bot P&amp;L", col(bk.pl))}
+          ${tile(usd(bk.unit), `per unit${bk.belowFloor ? " · scaled down" : ""}`, "var(--green)")}
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:10px;">Put in ${usd(bk.putIn)}${bk.takenOut ? ` · taken out ${usd(bk.takenOut)}` : ""} · its results never touch your bankroll, and yours never touch its.</div>`
+        : `<div style="color:var(--yellow);margin-bottom:10px;">No money in the bot's bankroll yet: add what you deposited on Polymarket. The bot doesn't bet without it.</div>`}
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+        <div><label>Unit size</label><select id="botbk-unittype" style="font-size:13px;"><option value="pct"${st.unitType !== "fixed" ? " selected" : ""}>% of available</option><option value="fixed"${st.unitType === "fixed" ? " selected" : ""}>Fixed $</option></select></div>
+        <div><label>Unit (% or $)</label><input type="number" id="botbk-unitvalue" min="0.1" step="0.1" value="${st.unitValue}"></div>
+        <div><label>Floor (% of put in)</label><input type="number" id="botbk-floor" min="0" max="90" step="5" value="${st.floor}"></div>
+      </div>
+      <button class="btn btn-ghost" style="width:100%;font-size:12px;margin-top:8px;" onclick="botSaveUnits()">Save the bot's units</button>
+      <div style="display:grid;grid-template-columns:1fr auto auto;gap:6px;align-items:flex-end;margin-top:10px;">
+        <div><label>Amount ($)</label><input type="number" id="botbk-amount" min="0" step="0.01" placeholder="e.g. 100.00"></div>
+        <button class="btn btn-primary" onclick="botMoney('in')">Deposit</button>
+        <button class="btn btn-ghost" onclick="botMoney('out')">Withdraw</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5;">Record what you move in and out of Polymarket for the bot. Its unit scaling is the same as yours (1u, 2u at 60%+, 3u at 65%+, 4u at 70%+, +1u/+2u at a 10/15-point edge), worked out on its own bankroll.</div>`;
+  }
+  // Combined.
+  const s = loadBankrollSettings();
+  const you = s.starting ? (() => {
+    const current = s.current ?? s.starting, pending = getPendingStakes();
+    const net = (s.totalCashedOut || 0) - (s.totalDeposited || 0) + current - s.starting;
+    return { current, open: pending, available: Math.max(0, current - pending), net,
+             moneyIn: s.starting + (s.totalDeposited || 0), out: s.totalCashedOut || 0 };
+  })() : null;
+  const b2 = bot && bot.net > 0 ? { current: bot.current, open: bot.open, available: bot.available, net: bot.pl, moneyIn: bot.putIn, out: bot.takenOut || 0 } : null;
+  if (!you && !b2) { cEl.innerHTML = `<div style="color:var(--muted);">Nothing yet.</div>`; return; }
+  const rows = [["You", you], ["The bot", b2]].filter(r => r[1]);
+  const tot = rows.reduce((t, [, r]) => { for (const k of ["current", "open", "available", "net", "moneyIn", "out"]) t[k] = (t[k] || 0) + r[k]; return t; }, {});
+  const th = t => `<th style="text-align:right;font-weight:600;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.3px;padding:4px 0 4px 8px;">${t}</th>`;
+  const td = (v, c) => `<td style="text-align:right;padding:5px 0 5px 8px;${c ? `color:${c};` : ""}">${v}</td>`;
+  const tr = (name, r, bold) => `<tr style="border-top:1px solid var(--border);${bold ? "font-weight:700;" : ""}"><td style="padding:5px 0;">${name}</td>${td(usd(r.moneyIn))}${td(usd(r.out))}${td(usd(r.current))}${td(usd(r.available))}${td(sgn(r.net), col(r.net))}</tr>`;
+  cEl.innerHTML = `<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+      <tr><th></th>${th("Put in")}${th("Taken out")}${th("Bankroll")}${th("Available")}${th("Net profit")}</tr>
+      ${rows.map(([n, r]) => tr(n, r)).join("")}${rows.length > 1 ? tr("Total", tot, true) : ""}</table></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5;">Net profit = taken out + bankroll now − everything put in.${b2 ? "" : " The bot isn't counted until it has money in."}</div>`;
+}
+function botSaveUnits() {
+  botSave({ unitType: (document.getElementById("botbk-unittype") || {}).value,
+            unitValue: botSettingFrom("botbk-unitvalue"), floor: botSettingFrom("botbk-floor"), configured: true });
+}
+function botMoney(dir) {
+  const amt = botSettingFrom("botbk-amount");
+  if (!(amt > 0) || !_bot) return;
+  const st = _bot.settings || {};
+  if (dir === "out" && amt > Number((_bot.bankroll || {}).available || 0) + 1e-9) { _botErr = "Can't withdraw more than the bot has available."; renderBankrollSplit(); return; }
+  const f = document.getElementById("botbk-amount"); if (f) f.value = "";
+  botSave(dir === "in" ? { putIn: Number(st.putIn || 0) + amt } : { takenOut: Number(st.takenOut || 0) + amt });
 }
 
 function togglePnLEdit() {
