@@ -2754,7 +2754,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.09-b248";
+const BUILD_VERSION = "2026.12.09-b250";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -4601,6 +4601,164 @@ function intlLevelsByLeague() {
   return rows.map(x => ({ ...x, gap: x.avg - top, tier: leagueLevel(x.league) }));
 }
 
+// League levels from the players themselves. For each player who reached an
+// international event in a season: his average rank there (against the world)
+// minus his average rank at home that season (against his own league). The
+// league's number is the average of its players' drops, so a strong team in a
+// weak league can't flatter its region: its players drop too. Shown against the
+// league with the smallest drop. Advice only: you set the tiers.
+const LV_MIN_INTL = 2, LV_MIN_HOME = 3, LV_MIN_PLAYERS = 6;
+function playerLevelsByLeague() {
+  const reviews = loadReviews(), U = new Map();   // name|season -> unit
+  for (const e of ratedGames()) {
+    const r = reviews[e.id]; if (!r) continue;
+    const season = seasonOf(e).season; if (!season) continue;
+    const intl = isInternationalGame(e);
+    for (const side of ["blue", "red"]) {
+      const team = side === "blue" ? e.blueTeam : e.redTeam;
+      const home = teamHomeLeagueAll(team); if (!home) continue;
+      if (!intl && resolveLeague(e.league || "") !== home) continue;
+      (e.players?.[side] || []).forEach((n, i) => {
+        const v = Number(r[n]); if (!n || !v) return;
+        const k = n + "|" + season;
+        const u = U.get(k) || { name: n, season, league: home, team: resolveTeam(team) || team, role: i, hs: 0, hn: 0, is: 0, in: 0 };
+        if (intl) { u.is += v; u.in++; } else { u.hs += v; u.hn++; u.league = home; u.team = resolveTeam(team) || team; u.role = i; }
+        U.set(k, u);
+      });
+    }
+  }
+  const byLg = {};
+  for (const u of U.values()) {
+    if (u.in < LV_MIN_INTL || u.hn < LV_MIN_HOME) continue;
+    const d = byLg[u.league] || (byLg[u.league] = { units: [], teams: new Map() });
+    const drop = u.is / u.in - u.hs / u.hn;
+    d.units.push({ ...u, drop, home: u.hs / u.hn, intl: u.is / u.in });
+    const tk = u.team + " " + u.season;
+    d.teams.set(tk, (d.teams.get(tk) || 0) + 1);
+  }
+  const rows = Object.entries(byLg).map(([league, d]) => {
+    const n = d.units.length, mean = d.units.reduce((a, x) => a + x.drop, 0) / n;
+    const sd = n > 1 ? Math.sqrt(d.units.reduce((a, x) => a + (x.drop - mean) ** 2, 0) / (n - 1)) : null;
+    const topTeam = [...d.teams.entries()].sort((a, b) => b[1] - a[1])[0];
+    return { league, n, drop: mean, se: sd != null ? sd / Math.sqrt(n) : null, teams: d.teams.size,
+             oneTeam: topTeam && topTeam[1] / n > 0.6 ? topTeam[0] : null, units: d.units, enough: n >= LV_MIN_PLAYERS };
+  });
+  const ref = rows.filter(r => r.enough).sort((a, b) => b.drop - a.drop)[0];
+  for (const r of rows) r.level = ref ? r.drop - ref.drop : null;
+  return { rows: rows.sort((a, b) => (b.enough - a.enough) || ((b.level ?? -99) - (a.level ?? -99))), ref: ref ? ref.league : null };
+}
+function playerLevelsHtml() {
+  const { rows, ref } = playerLevelsByLeague();
+  const regional = Object.fromEntries(intlLevelsByLeague().map(x => [x.league, x]));
+  const all = new Set([...rows.map(r => r.league), ...Object.keys(regional)]);
+  if (!all.size) return "";
+  const f = v => v == null ? "—" : (v > 0.005 ? "+" : v < -0.005 ? "−" : "±") + Math.abs(v).toFixed(1);
+  const RL = ["top", "jungle", "mid", "bot", "support"];
+  const byL = Object.fromEntries(rows.map(r => [r.league, r]));
+  const list = [...all].map(L => byL[L] || { league: L, n: 0, enough: false, level: null })
+    .sort((a, b) => (b.enough - a.enough) || ((b.level ?? (regional[b.league] || {}).gap ?? -99) - (a.level ?? (regional[a.league] || {}).gap ?? -99)));
+  const line = r => {
+    const reg = regional[r.league];
+    const shown = r.enough ? r.level : reg ? reg.gap : null;
+    const note = r.enough
+      ? `${r.n} player${r.n === 1 ? "" : "s"} from ${r.teams} team${r.teams === 1 ? "" : "s"}${r.se != null ? ` · ±${(1.96 * r.se).toFixed(1)}` : ""}${r.oneTeam ? ` · <span style="color:var(--yellow);">mostly ${drEsc(r.oneTeam)}</span>` : ""}`
+      : `${r.n ? `only ${r.n} player${r.n === 1 ? "" : "s"} so far` : "no players with home and international games yet"}${reg ? " · regional average" : ""}`;
+    return `<div style="display:grid;grid-template-columns:minmax(0,1fr) 52px 70px;gap:6px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;align-items:baseline;">
+        <span><b>${drEsc(r.league)}</b>${r.league === ref ? ` <span style="color:var(--muted);font-size:10.5px;">reference</span>` : ""}<div style="font-size:10.5px;color:var(--muted);">${note}</div></span>
+        <span style="text-align:right;font-weight:700;${r.enough ? "" : "color:var(--muted);"}">${r.league === ref ? "±0" : f(shown)}</span>
+        <span style="text-align:right;color:var(--muted);font-size:11px;">tier ${f(leagueLevel(r.league))}</span></div>`;
+  };
+  // Sanity: each league's best player on one scale (his home average plus his
+  // league's measured level), against the reference league's best in his role.
+  let sanity = "";
+  if (ref) {
+    const scale = u => u.home + ((byL[u.league] || {}).enough ? byL[u.league].level : 0);
+    const best = {};
+    for (const r of rows) for (const u of r.units) {
+      const k = u.league + "|" + u.role, v = scale(u);
+      if (!best[k] || v > best[k].v) best[k] = { u, v };
+    }
+    const flags = [];
+    for (const r of rows.filter(x => x.enough && x.league !== ref)) for (let role = 0; role < 5; role++) {
+      const a = best[r.league + "|" + role], b = best[ref + "|" + role];
+      if (a && b && a.v > b.v + 0.05) flags.push(`${drEsc(a.u.name)} (${drEsc(r.league)}) above ${drEsc(b.u.name)} (${drEsc(ref)}) at ${RL[role]}: ${a.v.toFixed(1)} vs ${b.v.toFixed(1)}`);
+    }
+    sanity = `<div style="font-size:11.5px;margin:6px 0 2px;line-height:1.6;${flags.length ? "color:var(--yellow);" : "color:var(--muted);"}">Sanity check: ${flags.length
+      ? `with these levels, ${flags.length === 1 ? "one player from a lower league comes out" : flags.length + " players from lower leagues come out"} above the reference league's best in his role: ${flags.join("; ")}. Worth a look before you move a tier.`
+      : `with these levels, no lower-league player comes out above the ${drEsc(ref)}'s best in his role.`}</div>`;
+  }
+  return `<div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">LEAGUE LEVELS FROM THE PLAYERS</div>
+    ${list.map(line).join("")}${sanity}
+    <div style="font-size:11px;color:var(--muted);margin:6px 0 14px;line-height:1.6;">Each player who reached an international event: his average rank there minus his rank at home that season (at least ${LV_MIN_INTL} international and ${LV_MIN_HOME} home games). A league's number is its players' average drop, measured from the league that drops least. Until a league has ${LV_MIN_PLAYERS} players it shows the plain regional average (grey). ± is the range the number could sit in; "mostly" flags a league whose number comes mainly from one team. Advice only: the tiers below are yours to set.</div>`;
+}
+
+// Talent concentration (from tak): of the four best players in each role in a
+// league (your ratings that season), how many play on its four best teams (by
+// record that season). 20 of 20 is a league where all the talent sits at the
+// top; a low share means good players spread through weaker teams, which a
+// league's results at internationals won't show.
+function talentConcentration() {
+  const reviews = loadReviews(), rec = {}, ply = {};
+  for (const e of loadAllGameData()) {
+    if (!e.league || !e.actualWinner || isInternationalGame(e) || isPreseason(e)) continue;
+    const s = seasonOf(e).season, L = resolveLeague(e.league); if (!s || !L) continue;
+    const k = L + "|" + s, R = rec[k] || (rec[k] = {});
+    for (const side of ["blue", "red"]) {
+      const t = resolveTeam(side === "blue" ? e.blueTeam : e.redTeam); if (!t) continue;
+      const x = R[t] || (R[t] = { w: 0, n: 0 }); x.n++; if (e.actualWinner === side) x.w++;
+    }
+  }
+  for (const e of ratedGames()) {
+    const r = reviews[e.id]; if (!r || !e.league || isInternationalGame(e)) continue;
+    const s = seasonOf(e).season, L = resolveLeague(e.league); if (!s || !L) continue;
+    const k = L + "|" + s, P = ply[k] || (ply[k] = {});
+    for (const side of ["blue", "red"]) {
+      const t = resolveTeam(side === "blue" ? e.blueTeam : e.redTeam);
+      (e.players?.[side] || []).forEach((n, i) => {
+        const v = Number(r[n]); if (!n || !v) return;
+        const pk = n + "|" + i, x = P[pk] || (P[pk] = { name: n, role: i, s: 0, n: 0, teams: {} });
+        x.s += v; x.n++; x.teams[t] = (x.teams[t] || 0) + 1;
+      });
+    }
+  }
+  const out = [];
+  for (const [k, R] of Object.entries(rec)) {
+    const [league, season] = k.split("|");
+    const teams = Object.entries(R).filter(([, x]) => x.n >= 4);
+    if (teams.length < 6) continue;
+    const top4 = new Set(teams.sort((a, b) => b[1].w / b[1].n - a[1].w / a[1].n || b[1].n - a[1].n).slice(0, 4).map(([t]) => t));
+    const P = Object.values(ply[k] || {}).filter(x => x.n >= 3);
+    let hits = 0, slots = 0; const roles = [];
+    for (let role = 0; role < 5; role++) {
+      const best = P.filter(x => x.role === role).sort((a, b) => b.s / b.n - a.s / a.n).slice(0, 4);
+      if (best.length < 4) continue;
+      const teamOf = x => Object.entries(x.teams).sort((a, b) => b[1] - a[1])[0][0];
+      const h = best.filter(x => top4.has(teamOf(x)));
+      hits += h.length; slots += 4;
+      roles.push({ role, hits: h.length, out: best.filter(x => !top4.has(teamOf(x))).map(x => `${x.name} (${teamOf(x)})`) });
+    }
+    if (slots >= 12) out.push({ league, season: Number(season), hits, slots, share: hits / slots, top4: [...top4], roles });
+  }
+  return out.sort((a, b) => b.season - a.season || b.share - a.share);
+}
+function talentConcentrationHtml() {
+  const rows = talentConcentration();
+  if (!rows.length) return "";
+  const RL = ["Top", "Jungle", "Mid", "Bot", "Support"];
+  const byLg = {};
+  for (const r of rows) (byLg[r.league] = byLg[r.league] || []).push(r);
+  return `<div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin:4px 0 6px;">TALENT CONCENTRATION</div>` +
+    rows.map(r => {
+      const avg = byLg[r.league].length > 1 ? byLg[r.league].reduce((a, x) => a + x.share, 0) / byLg[r.league].length : null;
+      const outside = r.roles.filter(x => x.out.length).map(x => `${RL[x.role]}: ${x.out.map(drEsc).join(", ")}`).join(" · ");
+      return `<details style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;"><summary style="cursor:pointer;display:flex;justify-content:space-between;gap:8px;">
+          <span><b>${drEsc(r.league)}</b> ${r.season}</span>
+          <span><b>${Math.round(r.share * 100)}%</b> <span style="color:var(--muted);font-size:11px;">${r.hits} of ${r.slots}${avg != null && r === byLg[r.league][0] ? ` · ${byLg[r.league].length}-year average ${Math.round(avg * 100)}%` : ""}</span></span></summary>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px;line-height:1.6;">Top four teams: ${r.top4.map(drEsc).join(", ")}.${outside ? ` Top-four players elsewhere: ${outside}.` : " All of each role's top four play on them."}</div></details>`;
+    }).join("") +
+    `<div style="font-size:11px;color:var(--muted);margin:6px 0 14px;line-height:1.6;">Of the four best players in each role (your ratings that season, at least 3 games), how many play on the league's four best teams by record. tak measured about 85% for the LCK and 65% for the LEC over five years. A high share is a top-heavy league: its international results speak for its best teams, not the rest of it. Leagues with at least 6 teams and 3 roles with four rated players.</div>`;
+}
+
 function suggestTiers() {
   const el = document.getElementById("tier-suggest-results");
   if (!el) return;
@@ -4679,7 +4837,9 @@ function suggestTiers() {
 
   const levels = intlLevelsByLeague();
   const fmt1 = v => (v > 0.005 ? "+" : v < -0.005 ? "−" : "±") + Math.abs(v).toFixed(2);
-  const levelHtml = levels.length >= 2 ? `
+  let pLevels = ""; try { pLevels = playerLevelsHtml(); } catch (e) { logAppError("render", e.message, "playerLevelsHtml"); }
+  try { pLevels += talentConcentrationHtml(); } catch (e) { logAppError("render", e.message, "talentConcentrationHtml"); }
+  const levelHtml = pLevels + (levels.length >= 2 ? `
       <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">
         YOUR RANKS AT INTERNATIONAL EVENTS, BY REGION</div>` +
       levels.map(r => `
@@ -4689,7 +4849,7 @@ function suggestTiers() {
           <span style="text-align:right;font-weight:700;">${r.gap === 0 ? "top" : fmt1(r.gap)}</span>
           <span style="text-align:right;color:var(--muted);font-size:11px;">tier ${fmt1(r.tier)}</span>
         </div>`).join("") +
-      `<div style="font-size:11px;color:var(--muted);margin:6px 0 14px;line-height:1.6;">Average rank you gave each region's players in international games (${levels.map(r => `${r.league} ${r.games}g`).join(", ")}), and the gap to the top region beside the level its tier gives it now. One event is a hint; a season of First Stand, MSI and Worlds is evidence.</div>` : "";
+      `<div style="font-size:11px;color:var(--muted);margin:6px 0 14px;line-height:1.6;">Average rank you gave each region's players in international games (${levels.map(r => `${r.league} ${r.games}g`).join(", ")}), and the gap to the top region beside the level its tier gives it now. One event is a hint; a season of First Stand, MSI and Worlds is evidence.</div>` : "");
   if (!playerRows.length && !intlRows.length && !levelHtml) {
     el.innerHTML = `<div class="empty">No cross-league bridges found yet. This needs either players
       rated in two different leagues, or international games between teams whose home leagues differ.
