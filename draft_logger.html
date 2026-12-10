@@ -2141,14 +2141,20 @@
 <div class="screen" id="screen-bets">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
     <div style="font-size:15px;font-weight:600;">Bet history</div>
+    <div style="display:flex;gap:6px;"><select id="bets-year" onchange="renderBets()" style="width:auto;padding:6px 10px;"></select>
     <select id="bets-season" onchange="renderBets()" style="width:auto;padding:6px 10px;">
-      <option value="all">All bets</option><option value="season">Season games</option><option value="pre">Preseason</option></select>
+      <option value="all">All bets</option><option value="season">Season games</option><option value="pre">Preseason</option></select></div>
   </div>
   <div id="bets-list"><div class="empty">No bets logged yet.</div></div>
 </div>
 
 <!-- BET STATS -->
 <div class="screen" id="screen-betstats">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+    <div style="font-size:15px;font-weight:600;">Bet stats</div>
+    <select id="betstats-season" onchange="renderBetStats()" style="width:auto;padding:6px 10px;"></select>
+  </div>
+  <div id="betstats-ro" style="display:none;font-size:12px;color:var(--muted);margin:-4px 0 10px;"></div>
   <div id="bet-summary-grid" class="stat-grid" style="margin-bottom:14px;"></div>
   <div class="card" style="margin-bottom:14px;">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -2405,7 +2411,7 @@
 
   <div class="card" style="margin-top:14px;">
     <div class="card-title">💰 Bankroll</div>
-    <div style="font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">YOU</div>
+    <div style="font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">YOU <span id="bankroll-season-tag"></span></div>
     <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
       Your own bets only; the Polymarket bot has its own bankroll below. Set your starting bankroll and unit size. The app will suggest how many units to bet based on model confidence and market edge, and update your bankroll automatically as bet results are logged.
     </p>
@@ -2748,7 +2754,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.09-b246";
+const BUILD_VERSION = "2026.12.09-b248";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -18024,12 +18030,42 @@ function rosterWhatIfOut() {
       <span class="ro-wi-num">${m != null ? `<b>${mp != null ? "pct " + mp : "—"}</b><i>model</i>` : "<i>—</i>"}</span></div>`;
   }).join("");
   const delta = (a, b, d = 1) => a != null && b != null && Math.abs(a - b) >= 0.05 ? ` <span style="color:${a > b ? "var(--green)" : "#ff4d5e"};">${a > b ? "+" : "−"}${Math.abs(a - b).toFixed(d)}</span>` : "";
+  // What the change is worth: wins per 100 games against the league, and the
+  // chance the new five really are better than the old (the model's own doubt
+  // about each player who comes in or goes out).
+  let worthHtml = "";
+  const changed = ROSTER_ROLES.some((ro, i) => rosterPid(wiNames[i] || "") !== rosterPid(nowLineup[i] || ""));
+  if (changed && lab && lab.matchProb && wiNames.every(Boolean) && nowLineup.every(Boolean)) {
+    let opp = others.filter(k => teamOf(k).league === league && lineupOf(k).every(Boolean));
+    let where = esc(league || "league");
+    if (opp.length < 3) { opp = others.filter(k => lineupOf(k).every(Boolean)); where = "every team"; }
+    let sum = 0, n = 0;
+    for (const k of opp) {
+      const a = lab.matchProb(wiNames, W.key, lineupOf(k), k, league), b = lab.matchProb(nowLineup, W.key, lineupOf(k), k, league);
+      if (a != null && b != null) { sum += a - b; n++; }
+    }
+    const wins = n ? 100 * sum / n : null;
+    let chance = null;
+    if (lab.ratingVar && mWi != null && mNow != null) {
+      const inN = wiNames.filter(x => !nowLineup.some(y => rosterPid(y) === rosterPid(x)));
+      const outN = nowLineup.filter(x => !wiNames.some(y => rosterPid(y) === rosterPid(x)));
+      const v = [...inN, ...outN].reduce((t, x) => { const q = lab.ratingVar(x, W.key, league); return q == null ? NaN : t + q; }, 0) / 25;
+      if (isFinite(v) && v > 0) {
+        const z = (mWi - mNow) / Math.sqrt(v);
+        const phi = x => { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
+          const pr = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - pr : pr; };
+        chance = phi(z);
+      }
+    }
+    if (wins != null) worthHtml = `<div><b>Worth:</b> <b style="color:${wins >= 0 ? "var(--green)" : "#ff4d5e"};">${wins >= 0 ? "+" : "−"}${Math.abs(wins).toFixed(1)} wins</b> per 100 games against ${where}${chance != null ? ` · chance the new roster is better: <b>${Math.round(chance * 100)}%</b>` : ""}</div>`;
+  }
   return `${rows}
     <div style="margin-top:10px;font-size:12.5px;line-height:1.7;">
       <div><b>You:</b> ${youWi != null ? youWi.toFixed(1) + " /50" + delta(youWi, youNow) : "needs all five rated"} · ${rankLine(youWi, youOthers)}</div>
       <div><b>Model:</b> ${rankLine(mWi, mOthers)}${mWi != null && mNow != null && rankOf(mWi, mOthers.map(x => x.v)) !== rankOf(mNow, mOthers.map(x => x.v)) ? ` <span style="color:var(--muted);">(now #${rankOf(mNow, mOthers.map(x => x.v))} overall)</span>` : ""}</div>
+      ${worthHtml}
     </div>${vsHtml}
-    <div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:8px;">Percentiles compare each player with the other starters in his role on this season's rosters. −/+ adjust your rating for this what-if only and are labelled.</div>`;
+    <div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:8px;">Percentiles compare each player with the other starters in his role on this season's rosters. −/+ adjust your rating for this what-if only and are labelled.${worthHtml ? " Worth and chance are the model's (your −/+ don't change them): wins = the new five's average win chance against each team minus the current five's, times 100; the chance allows for how many games the model has seen of each player who comes in or goes out, so a newcomer or a player from a smaller league makes it less sure. Rough, not exact." : ""}</div>`;
 }
 
 // ---- page ----
@@ -18376,6 +18412,20 @@ function renderPastYears() {
     line("Draft reads right (live + blind)", dr && dr.n ? pc(dr.w, dr.n) : "—") +
     line("Bets", bs.n ? `${bs.n} · staked ${bs.staked.toFixed(2)} · <b style="color:${bs.profit >= 0 ? "var(--green)" : "#ff4d5e"};">${money(bs.profit)}</b>${bs.staked ? ` (${(bs.profit / bs.staked * 100).toFixed(1)}% ROI)` : ""}` : "—") +
     (bp.n ? line(`Preseason bets before ${Y}`, `${bp.n} · <b style="color:${bp.profit >= 0 ? "var(--green)" : "#ff4d5e"};">${money(bp.profit)}</b>`) : ""));
+
+  // Your money that season (closed, read-only).
+  const mh = loadBankrollHistory()[Y];
+  if (mh) {
+    const net = mh.end + mh.cashedOut - mh.starting - mh.deposited;
+    const c = v => v >= 0 ? "var(--green)" : "#ff4d5e";
+    h += card(`Your ${Y} money`,
+      line("Started at", "$" + mh.starting.toFixed(2)) +
+      (mh.deposited ? line("Deposited", "$" + mh.deposited.toFixed(2)) : "") +
+      (mh.cashedOut ? line("Cashed out", "$" + mh.cashedOut.toFixed(2)) : "") +
+      line("Ended at", "$" + mh.end.toFixed(2)) +
+      line("Net profit", `<b style="color:${c(net)};">${money(net)}</b>`) +
+      `<div style="font-size:11px;color:var(--muted);margin-top:6px;">Closed ${new Date(mh.closedAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}. Read-only: ${Y + 1} started at $${mh.end.toFixed(2)} with its profit at zero.</div>`);
+  }
 
   // What's on record.
   const all = loadAllGameData().filter(inY), rv = loadReviews();
@@ -25785,7 +25835,9 @@ function calcProfit(bet, won) {
 function renderBets() {
   // Preseason bets count in the bankroll like any other; this only filters the list.
   const sf = (document.getElementById("bets-season") || {}).value || "all";
-  const entries = loadEntries().filter(e => e.bet && (sf === "all" || (sf === "pre") === isPreseason(e)));
+  bankrollRollover();
+  const yr = betSeasonView("bets-year");
+  const entries = loadEntries().filter(e => e.bet && betSeason(e) === yr && (sf === "all" || (sf === "pre") === isPreseason(e)));
   const el = document.getElementById("bets-list");
   if (!entries.length) {
     el.innerHTML = sf === "all" ? '<div class="empty">No bets logged yet — tick "Yes" in the bet section when logging a game.</div>'
@@ -25831,7 +25883,7 @@ function rebuildBankrollFromBets() {
   if (!s.starting) return null;
   const all = loadEntries();
   const settled = all
-    .filter(e => e.actualWinner && !e.isBulkImport)
+    .filter(e => e.actualWinner && !e.isBulkImport && (!s.season || betSeason(e) === s.season))
     .sort((a, b) => (a.date || "") < (b.date || "") ? -1 : 1);
 
   let bal = s.starting;
@@ -25878,6 +25930,7 @@ function editSettledBet(entryId, idx) {
   const entries = loadEntries();
   const e = entries.find(x => x.id === entryId);
   if (!e) return;
+  if ((betSeason(e) || 0) < bankrollSeason()) return;     // closed seasons are read-only
   const bet = idx === 0 ? e.bet : (e.additionalBets || [])[idx - 1];
   if (!bet) return;
 
@@ -25906,12 +25959,14 @@ function editSettledBet(entryId, idx) {
   if (r) alert(`Bet updated. Bankroll rebuilt: $${r.before.toFixed(2)} \u2192 $${r.after.toFixed(2)}`);
 }
 
-function renderRecentBets() {
+function renderRecentBets(view) {
   const el = document.getElementById("bet-recent-list");
   if (!el) return;
+  view = view || bankrollSeason();
+  const ro = view < bankrollSeason();
   const rows = [];
   loadEntries()
-    .filter(e => !e.isBulkImport && (e.bet || (e.additionalBets || []).length))
+    .filter(e => !e.isBulkImport && (e.bet || (e.additionalBets || []).length) && betSeason(e) === view)
     .sort((a, b) => (a.date || "") < (b.date || "") ? 1 : -1)
     .slice(0, 40)
     .forEach(e => {
@@ -25931,9 +25986,9 @@ function renderRecentBets() {
     const pl = !settled ? null : (won ? stake * (odds - 1) : -stake);
     // A price this far from normal is almost certainly a typo.
     const suspect = odds > 15;
-    return `<div onclick="editSettledBet('${e.id}',${idx})"
+    return `<div ${ro ? "" : `onclick="editSettledBet('${e.id}',${idx})"`}
       style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:7px 0;
-             border-bottom:1px solid var(--border);cursor:pointer;${suspect ? "background:rgba(255,77,94,.08);" : ""}">
+             border-bottom:1px solid var(--border);cursor:${ro ? "default" : "pointer"};${suspect ? "background:rgba(255,77,94,.08);" : ""}">
       <div style="min-width:0;">
         <div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           ${onTeam} <span style="color:var(--muted);font-weight:400;">· ${e.blueTeam} vs ${e.redTeam}</span></div>
@@ -25951,8 +26006,12 @@ function renderRecentBets() {
 }
 
 function renderBetStats() {
-  try { renderRecentBets(); } catch(err) { logAppError("render", err.message, "renderRecentBets"); }
-  const all      = loadEntries().filter(e => e.bet);
+  bankrollRollover();
+  const view = betSeasonView("betstats-season"), ro = view < bankrollSeason();
+  const roEl = document.getElementById("betstats-ro");
+  if (roEl) { roEl.style.display = ro ? "block" : "none"; roEl.textContent = ro ? `${view} is closed: a read-only record. Its bets can't be edited, and nothing here counts toward ${bankrollSeason()}.` : ""; }
+  try { renderRecentBets(view); } catch(err) { logAppError("render", err.message, "renderRecentBets"); }
+  const all      = loadEntries().filter(e => e.bet && betSeason(e) === view);
   const entries  = all.filter(e => e.actualWinner);
   const pending  = all.filter(e => !e.actualWinner);
 
@@ -26416,7 +26475,7 @@ function botYourGame(gameId) {
 function botYourPL() {
   let pl = 0, n = 0;
   for (const e of loadEntries()) {
-    if (!e.bet || !e.actualWinner) continue;
+    if (!e.bet || !e.actualWinner || !inMoneySeason(e)) continue;
     const won = e.actualWinner === e.bet.on;
     pl += calcProfit(e.bet, won); n++;
   }
@@ -26953,6 +27012,7 @@ function syncSettingsKeys() {
     manualStandings: STANDINGS_KEY,
     todayPlan:       TODAY_PLAN_KEY,
     bankroll:        BANKROLL_KEY,
+    bankrollHistory: BANKROLL_HIST_KEY,
     factorWeights:   FACTOR_WEIGHTS_KEY,
     weightsEpoch:    WEIGHTS_EPOCH_KEY,
     annotations:     ANNOTATIONS_KEY,
@@ -30031,6 +30091,71 @@ function loadBankrollSettings() {
   try { return JSON.parse(localStorage.getItem(BANKROLL_KEY) || "{}"); }
   catch(e) { return {}; }
 }
+// ── Money seasons ────────────────────────────────────────────────────────────
+// Your bankroll runs one season at a time, in step with the game seasons (a
+// season starts the day after the previous Worlds final). When a new season
+// starts, the finished one is closed into a read-only record and the new one
+// opens at the old one's closing bankroll with its profit, deposits and
+// cash-outs back at zero. A bet belongs to the season of its game.
+const BANKROLL_HIST_KEY = "draftlogger_bankroll_history_v1";   // synced: { year: closed season }
+function loadBankrollHistory() { try { return JSON.parse(localStorage.getItem(BANKROLL_HIST_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function moneySeasonNow() { return seasonOf({ date: localDateStr(new Date()) }).season || new Date().getFullYear(); }
+function betSeason(e) { return seasonOf(e).season; }
+function entryBetPL(e) {
+  if (!e || !e.actualWinner) return 0;
+  return [e.bet, ...(e.additionalBets || [])].filter(Boolean).reduce((t, b) => {
+    const stake = Number(b.stake) || 0, odds = Number(b.odds) || 0;
+    return t + (!stake || odds <= 1 ? 0 : e.actualWinner === b.on ? stake * (odds - 1) : -stake);
+  }, 0);
+}
+function bankrollSeason() { const s = loadBankrollSettings(); return s.season || moneySeasonNow(); }
+// Bets shown as "this season": the bankroll's season.
+function inMoneySeason(e, year) { const y = betSeason(e); return !!y && y === (year || bankrollSeason()); }
+function bankrollRollover() {
+  if (typeof _bulkLoading !== "undefined" && _bulkLoading) return false;   // season dates need all the games
+  if (isTestCopy()) return false;
+  const s = loadBankrollSettings();
+  if (!s.starting) return false;
+  const now = moneySeasonNow();
+  const hist0 = Object.keys(loadBankrollHistory()).map(Number);
+  // Set up during 2026, before seasons were tracked.
+  const from = s.season || (hist0.length ? Math.max(...hist0) + 1 : 2026);
+  if (from >= now) {
+    if (!s.season) { s.season = from; localStorage.setItem(BANKROLL_KEY, JSON.stringify(s)); }
+    return false;
+  }
+  // Settled bets from the new season are already in the running total: they stay with the new season.
+  const ahead = loadEntries().filter(e => e.betSettled && e.actualWinner && !e.isBulkImport && (betSeason(e) || 0) > from);
+  const aheadPL = ahead.reduce((t, e) => t + entryBetPL(e), 0);
+  const current = s.current ?? s.starting;
+  const end = Math.round((current - aheadPL) * 100) / 100;
+  const yr = loadEntries().filter(e => (e.bet || (e.additionalBets || []).length) && !e.isBulkImport && betSeason(e) === from);
+  const settled = yr.filter(e => e.actualWinner);
+  const hist = loadBankrollHistory();
+  hist[from] = { starting: s.starting, end, deposited: s.totalDeposited || 0, cashedOut: s.totalCashedOut || 0,
+                 bets: settled.length, betPL: Math.round(settled.reduce((t, e) => t + entryBetPL(e), 0) * 100) / 100,
+                 unitType: s.unitType, unitValue: s.unitValue, floor: s.floor, closedAt: Date.now() };
+  localStorage.setItem(BANKROLL_HIST_KEY, JSON.stringify(hist));
+  Object.assign(s, { season: now, starting: end, current: Math.round((end + aheadPL) * 100) / 100, totalDeposited: 0, totalCashedOut: 0 });
+  localStorage.setItem(BANKROLL_KEY, JSON.stringify(s));
+  try { requestSync(); } catch (e) {}
+  return true;
+}
+function moneySeasonsWithBets() {
+  const ys = new Set([bankrollSeason()]);
+  for (const e of loadEntries()) if (e.bet && !e.isBulkImport) { const y = betSeason(e); if (y) ys.add(y); }
+  for (const y of Object.keys(loadBankrollHistory())) ys.add(Number(y));
+  return [...ys].sort((a, b) => b - a);
+}
+// The season picker on Bets and Bet Stats: this season by default, earlier ones read-only.
+function betSeasonView(selId) {
+  const sel = document.getElementById(selId), cur = bankrollSeason();
+  const ys = moneySeasonsWithBets();
+  const keep = sel && Number(sel.value) || cur;
+  if (sel) sel.innerHTML = ys.map(y => `<option value="${y}"${y === keep ? " selected" : ""}>${y}${y < cur ? " · read-only" : ""}</option>`).join("");
+  return ys.includes(keep) ? keep : cur;
+}
+
 function saveBankrollSettings() {
   const s = loadBankrollSettings();
   const starting = parseFloat(document.getElementById("bankroll-starting")?.value) || s.starting || 0;
@@ -30039,7 +30164,7 @@ function saveBankrollSettings() {
   const floor     = parseFloat(document.getElementById("bankroll-floor")?.value) || s.floor || 40;
   const current   = s.current != null ? s.current : starting;
   localStorage.setItem(BANKROLL_KEY, JSON.stringify({
-    starting, unitType, unitValue, floor, current,
+    starting, unitType, unitValue, floor, current, season: s.season || moneySeasonNow(),
     totalCashedOut: s.totalCashedOut || 0,
     totalDeposited: s.totalDeposited || 0
   }));
@@ -30149,7 +30274,9 @@ function calcBetUnits(modelPct, edgePct) {
 function updateBankrollDisplay() {
   const el = document.getElementById("bankroll-display");
   if (!el) return;
+  bankrollRollover();
   const s = loadBankrollSettings();
+  { const t = document.getElementById("bankroll-season-tag"); if (t) t.textContent = s.season ? `· ${s.season} SEASON` : ""; }
   if (!s.starting) { el.innerHTML = '<span style="color:var(--muted);">Enter your starting bankroll above.</span>'; return; }
 
   const current    = s.current ?? s.starting;
@@ -30167,7 +30294,7 @@ function updateBankrollDisplay() {
     `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
       <div style="text-align:center;background:var(--bg);border-radius:6px;padding:8px;border:1px solid var(--border);">
         <div style="font-size:17px;font-weight:700;color:var(--muted);">$${s.starting.toFixed(2)}</div>
-        <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">Starting bankroll</div>
+        <div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;">${s.season ? s.season + " started at" : "Starting bankroll"}</div>
       </div>
       <div style="text-align:center;background:var(--bg);border-radius:6px;padding:8px;border:1px solid var(--border);">
         <div style="font-size:17px;font-weight:700;color:${pnlColor};">${pnl>=0?"+":""}$${pnl.toFixed(2)}</div>
@@ -30314,6 +30441,7 @@ function savePnLEdit() {
 }
 
 function renderPnLSummary() {
+  bankrollRollover();
   const el = document.getElementById("pnl-display");
   const card = document.getElementById("pnl-summary-card");
   if (!el) return;
@@ -30558,6 +30686,27 @@ function applyBetResultToBankroll(entry) {
   if (!s.starting) return false;
   const allBets = [entry.bet, ...(entry.additionalBets||[])].filter(Boolean);
   if (!allBets.length) return false;
+  const bs = betSeason(entry);
+  if (s.season && bs && bs < s.season) {
+    // A bet from a closed season, settled late: its result goes to that season's record.
+    const hist = loadBankrollHistory();
+    const pl = entryBetPL(entry);
+    if (hist[bs]) {
+      hist[bs].end = Math.round((hist[bs].end + pl) * 100) / 100;
+      hist[bs].betPL = Math.round(((hist[bs].betPL || 0) + pl) * 100) / 100;
+      hist[bs].bets = (hist[bs].bets || 0) + 1;
+      localStorage.setItem(BANKROLL_HIST_KEY, JSON.stringify(hist));
+    }
+    // The money itself is in your account now: the season it was carried into
+    // starts that much higher (or lower), so this season's profit doesn't move.
+    if (bs + 1 === s.season) {
+      s.starting = Math.round((s.starting + pl) * 100) / 100;
+      s.current = Math.max(0, Math.round(((s.current ?? s.starting) + pl) * 100) / 100);
+      localStorage.setItem(BANKROLL_KEY, JSON.stringify(s));
+    }
+    entry.betSettled = true;
+    return true;
+  }
   let current = s.current ?? s.starting;
   for (const bet of allBets) {
     const won   = entry.actualWinner === bet.on;
@@ -34839,6 +34988,7 @@ try { const bl = document.getElementById("build-label"); if (bl) bl.textContent 
 loadBulkFromDB().then(() => {
   _bulkLoading = false;
   invalidateDerivedCaches();
+  try { if (bankrollRollover()) { updateBankrollDisplay(); renderPnLSummary(); } } catch(e) {}
   try { rerenderActiveScreen(); } catch(e) {}
   // Auto-log used to start only from a configured sync, a 20-minute timer or the
   // Results page. It runs as soon as the store is readable now; the tick's busy
@@ -37127,6 +37277,7 @@ LAB.VARIANTS.push(
       rosters: { blue: bp.map(h => R.all.display.get(h) || h), red: rp.map(h => R.all.display.get(h) || h) },
       fromLive: { blue: five(o.bluePlayers), red: five(o.redPlayers) } };
   }
+let _rvCache = null;
   window.labApi = {
     start,
     ready: () => !!state.run,
@@ -37182,6 +37333,31 @@ LAB.VARIANTS.push(
       const pre = R.results.find(r => r.id === "players");
       if (!pre || !pre.model) return null;
       return pre.model.strength(names.map(n => LAB.stripTag(n, [team])), league || "", true);
+    },
+    // How sure the player model is of one player's rating, as a variance. Rough:
+    // each game he played adds information (the logistic model's own measure,
+    // scale/5 squared times p(1-p) at the prediction made before that game),
+    // on top of a prior as wide as the spread of established players' ratings.
+    // A newcomer has only the prior. For the Rosters what-if card's "chance
+    // the new roster is better".
+    ratingVar: (name, team, league) => {
+      const R = state.run; if (!R) return null;
+      const pre = R.results.find(r => r.id === "players");
+      if (!pre || !pre.model || !pre.preds || !pre.games) return null;
+      if (!_rvCache || _rvCache.run !== R) {
+        const info = new Map(), sc = pre.model.scale / 5;
+        for (const g of pre.games) {
+          const q = pre.preds.get(g.id); if (q == null) continue;
+          const w = sc * sc * q * (1 - q);
+          for (const x of [...(g.blue || []), ...(g.red || [])]) info.set(x, (info.get(x) || 0) + w);
+        }
+        const est = [...pre.model.r].filter(([x]) => (pre.model.n.get(x) || 0) >= 40).map(([, v]) => v);
+        const mean = est.reduce((a, b) => a + b, 0) / Math.max(1, est.length);
+        const prior = est.length >= 20 ? est.reduce((a, b) => a + (b - mean) ** 2, 0) / (est.length - 1) : 0.25;
+        _rvCache = { run: R, info, prior };
+      }
+      const k = LAB.stripTag(name, [team]);
+      return 1 / (1 / _rvCache.prior + (_rvCache.info.get(k) || 0));
     },
     refresh: () => { lastSig = ""; return refresh(); },
     // The two models behind the draft judge, as plain numbers, so the game
