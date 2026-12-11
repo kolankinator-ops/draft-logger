@@ -2243,8 +2243,9 @@
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px;">
       <div style="font-size:12px;font-weight:700;margin-bottom:6px;">📊 Odds feed (OddsPapi)</div>
       <p style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:8px;">
-        With an <code>ODDSPAPI_KEY</code> secret on the recorder (1.9 or newer), this asks OddsPapi which LoL matches it has
-        and whether Thunderpick prices them. It changes nothing; it's the check before the odds feed is built.</p>
+        With an <code>ODDSPAPI_KEY</code> secret on the recorder (2.0 or newer), the recorder reads Thunderpick's prices after
+        each series and fills each game's market read. "Check the odds feed" tests the connection (about 8 requests).</p>
+      <div id="odds-feed-status" style="font-size:12px;line-height:1.6;margin-bottom:8px;"></div>
       <button class="btn btn-ghost" style="font-size:12px;padding:5px 12px;" onclick="checkOddsFeed()">Check the odds feed</button>
       <div id="odds-check-out" style="font-size:12px;margin-top:8px;line-height:1.6;"></div>
     </div>
@@ -2764,7 +2765,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.10-b254";
+const BUILD_VERSION = "2026.12.11-b255";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -13462,6 +13463,7 @@ function saveEntry() {
     patch: _pendingPatch || null,
     mktBlueOdds: parseFloat((document.getElementById("mkt-blue-odds") || {}).value) || null,
     mktRedOdds:  parseFloat((document.getElementById("mkt-red-odds")  || {}).value) || null,
+    mktAuto: false,
     notes: document.getElementById("notes").value.trim(),
     bet: getBetData(),
     actualWinner: retroactiveWinner || null,  // auto-resolve if retroactive
@@ -26690,6 +26692,94 @@ function saveRecorderUrl(v) {
   clearTimeout(_recorderTimer);
   _recorderTimer = setTimeout(() => { testRecorder(); recPoll(true); }, 700);
 }
+// ── Thunderpick odds from the recorder (OddsPapi) ───────────────────────────
+// The recorder reads Thunderpick's price history after each series and keeps,
+// per game, the last map-winner price before that game started. Those fill the
+// game's market read (mktBlueOdds / mktRedOdds) when you haven't entered one;
+// anything you type yourself always wins and is never overwritten.
+const ODDS_LAST_KEY = "draftlogger_odds_last_v1";       // per device: last line fetched
+const ODDS_PENDING_KEY = "draftlogger_odds_pending_v1";  // per device: lines whose game isn't in yet
+let _oddsBusy = false, _oddsStatus = null;
+async function oddsSync() {
+  const url = recorderUrl();
+  if (!url || _oddsBusy || _bulkLoading) return;
+  _oddsBusy = true;
+  try {
+    let after = Number(localStorage.getItem(ODDS_LAST_KEY)) || 0;
+    let pending = []; try { pending = JSON.parse(localStorage.getItem(ODDS_PENDING_KEY) || "[]"); } catch (e) {}
+    for (let page = 0; page < 10; page++) {
+      const r = await fetch(`${url}/odds?after=${after}`, { cache: "no-store" });
+      if (r.status === 404) break;                     // recorder older than 2.0
+      const j = await r.json();
+      if (!j.ok) break;
+      _oddsStatus = j;
+      pending.push(...j.lines.filter(l => l.map));
+      after = j.last;
+      if (!j.more) break;
+    }
+    const left = isTestCopy() ? pending : await oddsApply(pending);
+    if (!isTestCopy()) localStorage.setItem(ODDS_LAST_KEY, String(after));
+    localStorage.setItem(ODDS_PENDING_KEY, JSON.stringify(left.filter(l => Date.now() - (l.made || 0) < 30 * 86400000).slice(-500)));
+  } catch (e) {}
+  finally { _oddsBusy = false; }
+}
+async function oddsApply(lines) {
+  if (!lines.length) return [];
+  const byGame = new Map();
+  for (const e of loadAllGameDataWithPreseason()) { const g = riotGameId(e.id); if (g) byGame.set(String(g), e); }
+  const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const same = (a, b) => norm(a) === norm(b) || (resolveTeam(a) && resolveTeam(a) === resolveTeam(b));
+  const patches = new Map(), left = [];
+  for (const l of lines) {
+    const e = byGame.get(String(l.game_id));
+    if (!e) { left.push(l); continue; }
+    const mine = (e.mktBlueOdds || e.mktRedOdds) && !e.mktAuto;
+    if (mine) continue;                                // yours stays
+    let b = l.map.blue, r = l.map.red;
+    if (same(e.blueTeam, l.blue) && same(e.redTeam, l.red)) {}
+    else if (same(e.blueTeam, l.red) && same(e.redTeam, l.blue)) { b = l.map.red; r = l.map.blue; }
+    else continue;                                     // can't tell the sides apart: leave it
+    if (e.mktAuto && e.mktBlueOdds === b && e.mktRedOdds === r) continue;
+    patches.set(e.id, { mktBlueOdds: b, mktRedOdds: r, mktAuto: true, mktSrc: "Thunderpick", mktAt: l.map.at || null,
+      mktSeries: l.series && l.series.close ? (same(e.blueTeam, l.blue) ? l.series : { open: oddsFlip(l.series.open), morning: oddsFlip(l.series.morning), close: oddsFlip(l.series.close) }) : null });
+  }
+  if (patches.size) await patchGames(patches);
+  return left;
+}
+function oddsFlip(p) { return p ? { blue: p.red, red: p.blue, at: p.at } : null; }
+async function oddsSetAlias(pid, code) {
+  const url = recorderUrl(), key = recorderCtlKey();
+  if (!url || !key || isTestCopy()) return;
+  const a = { ...((_oddsStatus && _oddsStatus.alias) || {}) };
+  if (code) a[pid] = code; else delete a[pid];
+  try {
+    await fetch(url + "/odds/alias", { method: "POST", headers: { "Content-Type": "application/json", "X-Control-Key": key }, body: JSON.stringify({ alias: a }) });
+    if (_oddsStatus) _oddsStatus.alias = a;
+  } catch (e) {}
+  renderOddsStatus();
+}
+function renderOddsStatus() {
+  const el = document.getElementById("odds-feed-status"); if (!el) return;
+  const j = _oddsStatus;
+  if (!j) { el.innerHTML = `<span style="color:var(--muted);">${recorderUrl() ? "Checking the recorder…" : ""}</span>`; if (recorderUrl() && !_oddsBusy) oddsSync().then(renderOddsStatus); return; }
+  if (!j.hasKey) { el.innerHTML = `<span style="color:var(--muted);">No <code>ODDSPAPI_KEY</code> on the recorder, so no odds feed.</span>`; return; }
+  const maps = j.maps ? Object.keys(j.maps).sort() : [];
+  const fx = j.fixtures;
+  const al = j.alias || {};
+  const unl = (j.unlinked || []).map(u => `<div style="padding:5px 0;border-bottom:1px solid var(--border);">
+      <b>${_stEsc(u.teams.map(t => t.name).join(" vs "))}</b> <span style="color:var(--muted);">${_stEsc(u.tournament || "")} · ${new Date(u.start).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+      ${u.teams.map(t => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">OddsPapi's <b>${_stEsc(t.name)}</b> is
+        <select onchange="oddsSetAlias('${_stEsc(t.id)}', this.value)" style="width:auto;font-size:12px;padding:2px 6px;"><option value="">—</option>${u.options.map(c => `<option value="${_stEsc(c)}"${al[t.id] === c ? " selected" : ""}>${_stEsc(c)}</option>`).join("")}</select></div>`).join("")}</div>`).join("");
+  el.innerHTML = `
+    <div>OddsPapi requests this month: <b>${(j.used || {}).n || 0}</b> of 250 counted (the feed stops at 200)${(j.used || {}).hist ? ` · ${(j.used || {}).hist} price histories (not counted)` : ""}.</div>
+    <div>Map-winner markets found: ${maps.length ? maps.map(n => `Map ${n}`).join(", ") : `<span style="color:var(--yellow);">none yet</span> (the series price is still kept)`}.</div>
+    <div>${fx ? `Last match list: ${new Date(fx.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}, ${fx.count} LoL matches, ${fx.linked} linked to Riot's.` : "No match list yet: it's fetched once a day when Riot has matches coming."}${j.waiting ? ` ${j.waiting} series waiting to finish.` : ""}</div>
+    ${unl ? `<div style="margin-top:6px;font-weight:600;">Couldn't link</div>${unl}` : ""}
+    <div style="color:var(--muted);margin-top:4px;">Each game's last Thunderpick price before it started fills its market read when you haven't entered one. Yours always wins.</div>`;
+}
+setTimeout(() => { try { oddsSync(); } catch (e) {} }, 25000);
+setInterval(() => { try { oddsSync(); } catch (e) {} }, 30 * 60000);
+
 let _oddsCheck = null;
 async function checkOddsFeed() {
   const el = document.getElementById("odds-check-out"); if (!el) return;
@@ -26705,7 +26795,7 @@ async function checkOddsFeed() {
     const st = n => (j.steps || []).find(x => x.name === n) || {};
     const b = st("bookmakers"), up = st("fixtures upcoming"), rc = (j.steps || []).find(x => /^fixtures recent/.test(x.name)) || {}, tr = st("tournaments");
     const odds = (j.steps || []).filter(x => /^(odds|price history) /.test(x.name));
-    const bad = (j.steps || []).filter(x => !/^auth /.test(x.name) && (x.status >= 400 || x.error));
+    const bad = (j.steps || []).filter(x => !/^auth /.test(x.name) && (x.status >= 400 || x.error) && !(x.status === 404 && /FIXTURE_NOT_FOUND/.test(JSON.stringify(x.error || ""))));
     const line = (ok, t) => `<div>${ok ? "✅" : "⚠️"} ${t}</div>`;
     el.innerHTML =
       line(!!j.api, j.api ? `OddsPapi took the key (${j.api} API).` : `OddsPapi refused the key on both of its APIs. Check the key on your OddsPapi dashboard and paste it again as the recorder's <code>ODDSPAPI_KEY</code> secret (it's ${j.keyLength || 0} characters long now).`) +
@@ -35309,7 +35399,7 @@ function show(screen) {
         loadAlerts();
       } catch(e) {}
     }
-    if (screen === "settings")  { try { updateErrorBadge(); renderStatesPanel(); } catch(e) {} updateSyncConnectedUI(); loadGitHubConfig(); renderManualScheduleList(); renderNotifSettings(); renderBulkLeagueChecks(); loadBankrollSettingsUI(); renderAliasList(); try { renderSyncQueue(); renderSettingsPanels(); } catch(e) {} loadAutoLogSettingsUI(); renderPnLSummary(); renderStreamsList(); try { renderBuildChecks(); } catch(e) {} }
+    if (screen === "settings")  { try { updateErrorBadge(); renderStatesPanel(); } catch(e) {} updateSyncConnectedUI(); loadGitHubConfig(); renderManualScheduleList(); renderNotifSettings(); renderBulkLeagueChecks(); loadBankrollSettingsUI(); renderAliasList(); try { renderSyncQueue(); renderSettingsPanels(); } catch(e) {} loadAutoLogSettingsUI(); renderPnLSummary(); renderStreamsList(); try { renderBuildChecks(); } catch(e) {} try { renderOddsStatus(); } catch(e) {} }
   } catch(e) {
     console.error("Error rendering screen", screen, ":", e);
   }
