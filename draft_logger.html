@@ -1699,6 +1699,7 @@
         <option value="carry">Most carrying</option>
         <option value="carried">Most carried</option>
         <option value="stats">Stats score</option>
+        <option value="picktype">Carry vs utility split</option>
         <option value="unrealized">Unluckiest (stats)</option>
       </select>
     </div>
@@ -2765,7 +2766,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b255";
+const BUILD_VERSION = "2026.12.11-b256";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -12131,6 +12132,73 @@ function statOf(name) {
 setTimeout(() => { try { statSync(); } catch (e) {} }, 20000);
 setInterval(() => { try { statSync(); } catch (e) {} }, 30 * 60000);
 
+// ── Results by champion type (from Mari) ─────────────────────────────────────
+// Each pick is "carry" or "utility" by its Data Dragon primary class: Tank or
+// Support is utility (engage junglers, tank tops, enchanters, engage supports),
+// anything else is carry. Crude, since Riot's classes are broad, but real data.
+// A player's (or team's) wins on each type are set against what the Model Lab
+// expected before the draft in those same games, so a strong team winning a lot
+// doesn't make every pick type look good.
+let _ctCache = null, _ctKey = "";
+function pickType(champ) {
+  const a = champAttrs(champ); if (!a || !a.tags || !a.tags.length) return null;
+  const t = String(a.tags[0]);
+  return t === "Tank" || t === "Support" ? "utility" : "carry";
+}
+function champTypeSplits() {
+  if (!window.labApi || !labApi.ready() || !_champAttrs) return null;
+  loadAllGameData();
+  const key = _allGamesKey + "|" + (labApi.origStatus() ? 1 : 0) + "|" + (labApi.gamePreds() || []).length;
+  if (_ctCache && _ctKey === key) return _ctCache;
+  const pre = new Map((labApi.gamePreds() || []).filter(g => g.pre != null).map(g => [g.id, g.pre]));
+  const players = new Map(), teams = new Map(), games = new Map();
+  const add = (m, k, type, won, exp) => {
+    const x = m.get(k) || {}; const y = x[type] || (x[type] = { n: 0, w: 0, e: 0 });
+    y.n++; y.w += won ? 1 : 0; y.e += exp; m.set(k, x);
+  };
+  for (const e of loadAllGameData()) {
+    const p = pre.get(e.id);
+    if (p == null || !e.actualWinner || !e.champions || !e.players) continue;
+    const g = {};
+    for (const side of ["blue", "red"]) {
+      const won = e.actualWinner === side, exp = side === "blue" ? p : 1 - p;
+      const types = (e.champions[side] || []).map(pickType);
+      g[side] = types;
+      (e.players[side] || []).forEach((n, i) => { if (n && types[i]) add(players, n + "|" + i, types[i], won, exp); });
+      if (types.filter(Boolean).length === 5) {
+        const u = types.filter(t => t === "utility").length;
+        const bucket = u >= 3 ? "utility" : u <= 1 ? "carry" : "standard";
+        add(teams, resolveTeam(side === "blue" ? e.blueTeam : e.redTeam) || (side === "blue" ? e.blueTeam : e.redTeam), bucket, won, exp);
+      }
+    }
+    games.set(e.id, g);
+  }
+  _ctCache = { players, teams, games }; _ctKey = key;
+  return _ctCache;
+}
+// A player's split, summed over his roles.
+function playerTypeSplit(name) {
+  const s = champTypeSplits(); if (!s) return null;
+  const out = {};
+  for (let i = 0; i < 5; i++) {
+    const x = s.players.get(name + "|" + i); if (!x) continue;
+    for (const [t, y] of Object.entries(x)) { const o = out[t] || (out[t] = { n: 0, w: 0, e: 0 }); o.n += y.n; o.w += y.w; o.e += y.e; }
+  }
+  return Object.keys(out).length ? out : null;
+}
+function typeSplitHtml(split, min, labels) {
+  if (!split) return "";
+  const parts = Object.entries(labels).filter(([t]) => split[t] && split[t].n >= min).map(([t, lab]) => {
+    const y = split[t], d = (y.w - y.e) / y.n * 100;
+    return `${lab} ${y.w}-${y.n - y.w} <span style="color:${d >= 5 ? "var(--green)" : d <= -5 ? "#ff4d5e" : "var(--muted)"};">(${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(0)} vs model)</span>`;
+  });
+  return parts.join(" · ");
+}
+function typeSplitGap(split, min) {
+  if (!split || !split.carry || !split.utility || split.carry.n < min || split.utility.n < min) return null;
+  return (split.carry.w - split.carry.e) / split.carry.n - (split.utility.w - split.utility.e) / split.utility.n;
+}
+
 function renderPlayerProfiles() {
   { const _sc = document.getElementById("players-scope"); if (_sc) _sc.innerHTML = loadingNoteHtml() + scopeBannerHtml(); }
   const entries  = ratedGames().filter(entryInScope);
@@ -12177,6 +12245,11 @@ function renderPlayerProfiles() {
     // Players with too few games to judge go last either way.
     const c = n => { const x = ctx.get(n); return x && x.carryN >= CARRY_MIN_GAMES ? x.carry : null; };
     players.sort((a, b) => (c(a) == null) - (c(b) == null) || (sortBy === "carry" ? c(b) - c(a) : c(a) - c(b)));
+  }
+  if (sortBy === "picktype") {
+    if (!champTypeSplits() && window.labApi) { try { labApi.start(); } catch (e) {} setTimeout(() => { if (document.getElementById("profile-sort")?.value === "picktype") renderPlayerProfiles(); }, 5000); }
+    const v = n => { const g = typeSplitGap(playerTypeSplit(n), 4); return g == null ? null : Math.abs(g); };
+    players.sort((a, b) => (v(a) == null) - (v(b) == null) || v(b) - v(a));
   }
   if (sortBy === "stats" || sortBy === "unrealized") {
     if (!_statLines && !_statBusy) statLoadAll().then(() => renderPlayerProfiles());
@@ -12294,6 +12367,10 @@ function renderPlayerProfiles() {
               const v = c.carry, col = v >= 1 ? "var(--green)" : v <= -1 ? "#ff4d5e" : "var(--muted)";
               return ` \u00B7 <span style="color:${col};" title="How far your rank for him sits above his ranked teammates' average in the same games (${c.carryN} games)">carry ${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}</span>`;
             })()}</div>
+            ${(() => {
+              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry picks", utility: "utility picks" });
+              return h ? `<div style="font-size:11px;" title="Carry picks: champions Riot classes as fighters, mages, assassins or marksmen. Utility picks: tanks and supports. Wins against the Model Lab's pre-draft chance in the same games. At least 4 games of a type.">${h}</div>` : "";
+            })()}
             ${(() => {
               const x = statOf(name);
               if (!x || x.n < 3 || x.score == null) return "";
@@ -12472,6 +12549,9 @@ function renderTeamDrafts() {
     return `<div class="td-row">
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
         <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div>
+        ${(() => { if (view === "coaches") return ""; const ts = champTypeSplits(); const sp = ts && ts.teams.get(resolveTeam(r.team) || r.team);
+          const h = typeSplitHtml(sp, 4, { utility: "utility-heavy drafts", carry: "carry-heavy drafts" });
+          return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Utility-heavy: 3 or more tanks/supports in the five; carry-heavy: 1 or none. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
         ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games you've gone through with context; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
       <div class="td-num"><b style="color:${r.my == null ? "var(--muted)" : myColor(r.my)};">${fmtMy(r.my)}</b><span>${r.mine.length ? r.mine.length + "g" : (r.played ? "0 of " + r.played + "g" : "")}</span></div>
       <div class="td-num"><b style="color:${r.mo == null ? "var(--muted)" : moColor(r.mo)};">${fmtMo(r.mo)}</b><span>${r.model.length ? r.model.length + "g" : (edges ? "" : "loading")}</span></div>
