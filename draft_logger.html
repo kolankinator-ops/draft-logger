@@ -2764,7 +2764,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.10-b252";
+const BUILD_VERSION = "2026.12.10-b253";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -26700,18 +26700,21 @@ async function checkOddsFeed() {
     const r = await fetch(url + "/odds/check", { headers: { "X-Control-Key": key }, cache: "no-store" });
     const j = await r.json().catch(() => ({}));
     if (r.status === 404) throw new Error("the recorder is older than 1.9: paste the new livebar-worker.js");
-    if (!j.ok) throw new Error(j.error || "HTTP " + r.status);
+    if (!j.ok && !j.steps) throw new Error(j.error || "HTTP " + r.status);
     _oddsCheck = j;
     const st = n => (j.steps || []).find(x => x.name === n) || {};
-    const b = st("bookmakers"), up = st("fixtures upcoming"), rc = st("fixtures recent"), mo = st("main odds");
-    const bad = (j.steps || []).filter(x => x.status >= 400 || x.error);
+    const b = st("bookmakers"), up = st("fixtures upcoming"), rc = st("fixtures recent");
+    const odds = (j.steps || []).filter(x => /^odds /.test(x.name));
+    const bad = (j.steps || []).filter(x => !/^auth /.test(x.name) && (x.status >= 400 || x.error));
     const line = (ok, t) => `<div>${ok ? "✅" : "⚠️"} ${t}</div>`;
     el.innerHTML =
-      line(b.thunderpick && b.thunderpick.length, b.thunderpick && b.thunderpick.length ? `Thunderpick is on OddsPapi (${b.count} bookmakers in all).` : `Thunderpick not found among ${b.count || 0} bookmakers.`) +
-      line(up.withThunderpick > 0, `Next 14 days: ${up.count || 0} LoL matches, ${up.withThunderpick || 0} with Thunderpick, ${up.withOdds || 0} with Thunderpick odds.`) +
-      line(rc.withThunderpick > 0, `Last 60 days: ${rc.count || 0} LoL matches, ${rc.withThunderpick || 0} with Thunderpick.`) +
-      (mo.fixtures ? line(mo.fixtures.some(f => f.quotes > 0), `Prices read for ${mo.fixtures.length} match${mo.fixtures.length === 1 ? "" : "es"}: ${mo.fixtures.map(f => `${_stEsc(f.p1 || "?")} vs ${_stEsc(f.p2 || "?")} (${f.quotes} prices)`).join(", ")}.`) : "") +
+      line(!!j.api, j.api ? `OddsPapi took the key (${j.api} API).` : `OddsPapi refused the key on both of its APIs. Check the key on your OddsPapi dashboard and paste it again as the recorder's <code>ODDSPAPI_KEY</code> secret (it's ${j.keyLength || 0} characters long now).`) +
+      (j.api ? line(b.thunderpick && b.thunderpick.length, b.thunderpick && b.thunderpick.length ? `Thunderpick is on OddsPapi (${b.count} bookmakers in all).` : `Thunderpick not found among ${b.count || 0} bookmakers.`) +
+        line(up.count > 0, `Next 14 days: ${up.count || 0} LoL matches.`) +
+        line(rc.count > 0, `Last 30 days: ${rc.count || 0} LoL matches.`) +
+        (odds.length ? line(odds.some(x => x.hasThunderpick), `Odds read for ${odds.length} match${odds.length === 1 ? "" : "es"}: ${odds.map(x => x.hasThunderpick ? "Thunderpick prices it" : `no Thunderpick (${x.bookmakers || 0} other bookmakers)`).join("; ")}.`) : "") : "") +
       (bad.length ? `<div style="color:#ff4d5e;">Errors: ${bad.map(x => `${_stEsc(x.name)} ${x.status || ""} ${_stEsc(JSON.stringify(x.error || x.text || "").slice(0, 160))}`).join("; ")}</div>` : "") +
+      (j.used ? `<div style="font-size:11px;color:var(--muted);">Used ${j.used} OddsPapi requests.</div>` : "") +
       `<button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;margin-top:6px;" onclick="copyOddsCheck(this)">Copy the full result</button>
        <span style="font-size:11px;color:var(--muted);">to paste to Claude (no key in it)</span>`;
   } catch (e) { el.innerHTML = `<span style="color:#ff4d5e;">${_stEsc(String(e.message || e))}</span>`; }
