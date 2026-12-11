@@ -1698,6 +1698,8 @@
         <option value="worst">Worst first</option>
         <option value="carry">Most carrying</option>
         <option value="carried">Most carried</option>
+        <option value="stats">Stats score</option>
+        <option value="unrealized">Unluckiest (stats)</option>
       </select>
     </div>
   </div>
@@ -2238,6 +2240,14 @@
           <option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="30">30</option></select> minutes before</div>
       <div id="alerts-status" style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6;"></div>
     </div>
+    <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px;">
+      <div style="font-size:12px;font-weight:700;margin-bottom:6px;">📊 Odds feed (OddsPapi)</div>
+      <p style="font-size:12px;color:var(--muted);line-height:1.6;margin-bottom:8px;">
+        With an <code>ODDSPAPI_KEY</code> secret on the recorder (1.9 or newer), this asks OddsPapi which LoL matches it has
+        and whether Thunderpick prices them. It changes nothing; it's the check before the odds feed is built.</p>
+      <button class="btn btn-ghost" style="font-size:12px;padding:5px 12px;" onclick="checkOddsFeed()">Check the odds feed</button>
+      <div id="odds-check-out" style="font-size:12px;margin-top:8px;line-height:1.6;"></div>
+    </div>
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px;font-size:12px;color:var(--muted);line-height:1.6;">
       🤖 The Polymarket bot runs in its own Worker and uses this control key. Set it up on the <a href="#" onclick="show('bot');return false;" style="color:var(--blue);">Bot</a> page.</div>
   </div>
@@ -2754,7 +2764,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.09-b250";
+const BUILD_VERSION = "2026.12.10-b252";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -11968,6 +11978,158 @@ function eventFormHtml(rows, tName) {
     <details style="margin-top:8px;"><summary style="font-size:11px;color:var(--blue);cursor:pointer;">As a list (${rows.length})</summary>${list}</details></div>`;
 }
 
+// ── Stat-based player score (from Mari) ──────────────────────────────────────
+// From the recorder's games: per player per game, gold and level difference to
+// his lane opponent at 10 and 15, CS per minute, kills, deaths, assists, kill
+// share and gold share. Each number is put on one scale within the role
+// (z-scores), weighted by how strongly it goes with winning in that role in the
+// same games (its correlation with the result, so deaths weigh against), and
+// averaged per player. Scaled so 50 is the average player in your S-tier leagues
+// with 10 points per spread of those players. It measures a player against the
+// opponents he faced, so it doesn't adjust for league strength.
+// "Unrealized": the win rate his game scores say he should have (a fit of
+// result on game score, per role) minus the one he has.
+const STAT_DB = "DraftLoggerStats";
+let _statLines = null, _statBusy = false, _statScores = null, _statInfo = { pending: null, at: 0, err: null };
+function statDb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(STAT_DB, 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore("lines"); r.result.createObjectStore("meta"); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function statLoadAll() {
+  if (_statLines) return _statLines;
+  const m = new Map();
+  try {
+    const db = await statDb();
+    await new Promise(res => { const c = db.transaction("lines").objectStore("lines").openCursor();
+      c.onsuccess = () => { const x = c.result; if (x) { m.set(x.key, x.value); x.continue(); } else res(); }; c.onerror = () => res(); });
+  } catch (e) {}
+  _statLines = m;
+  return m;
+}
+async function statMeta(k, v) {
+  try {
+    const db = await statDb();
+    if (v === undefined) return await new Promise(res => { const g = db.transaction("meta").objectStore("meta").get(k); g.onsuccess = () => res(g.result); g.onerror = () => res(null); });
+    db.transaction("meta", "readwrite").objectStore("meta").put(v, k);
+  } catch (e) { return null; }
+}
+// New stat lines from the recorder (only the ones made since the last fetch).
+async function statSync() {
+  const url = recorderUrl();
+  if (!url || _statBusy) return;
+  _statBusy = true;
+  try {
+    await statLoadAll();
+    let after = Number(await statMeta("last")) || 0, got = 0;
+    for (let page = 0; page < 20; page++) {
+      const r = await fetch(`${url}/stats?after=${after}&limit=500`, { cache: "no-store" });
+      if (r.status === 404) { _statInfo.err = "the recorder is older than 1.8"; break; }
+      const j = await r.json();
+      if (!j.ok) { _statInfo.err = j.error || "recorder error"; break; }
+      _statInfo.err = null; _statInfo.pending = j.pending;
+      if (j.lines.length) {
+        const db = await statDb(), tx = db.transaction("lines", "readwrite"), st = tx.objectStore("lines");
+        for (const l of j.lines) { st.put(l, l.id); _statLines.set(l.id, l); }
+        await new Promise(res => { tx.oncomplete = res; tx.onerror = res; });
+        got += j.lines.length;
+      }
+      after = j.last; await statMeta("last", after);
+      if (!j.more) break;
+    }
+    _statInfo.at = Date.now();
+    if (got) { _statScores = null; try { if (document.getElementById("screen-players")?.classList.contains("active")) renderPlayerProfiles(); } catch (e) {} }
+  } catch (e) { _statInfo.err = String(e.message || e); }
+  finally { _statBusy = false; }
+}
+function statKey(name, code) {
+  let n = String(name || "").trim();
+  if (code && n.toUpperCase().startsWith(String(code).toUpperCase() + " ")) n = n.slice(String(code).length + 1);
+  else { const m = /^([A-Z0-9]{1,5})\s+(\S.*)$/.exec(n); if (m) n = m[2]; }
+  return n.toLowerCase().replace(/\s+/g, "");
+}
+const STAT_FEATS = [
+  ["gd10", "gold lead at 10"], ["ld10", "level lead at 10"], ["gd15", "gold lead at 15"], ["ld15", "level lead at 15"],
+  ["cspm", "CS per minute"], ["k", "kills"], ["d", "deaths"], ["a", "assists"], ["ks", "kill share"], ["gs", "gold share"],
+];
+function statScores() {
+  if (_statScores) return _statScores;
+  const lines = _statLines ? [..._statLines.values()] : [];
+  const rows = [];   // { key, role, win, league, f: {} }
+  for (const l of lines) {
+    if (!l.players || l.players.length !== 10 || (l.winner !== "blue" && l.winner !== "red") || !(l.len > 300)) continue;
+    const tk = [0, 5].map(o => l.players.slice(o, o + 5).reduce((t, p) => t + (p.end[3] || 0), 0));
+    const tg = [0, 5].map(o => l.players.slice(o, o + 5).reduce((t, p) => t + (p.end[0] || 0), 0));
+    l.players.forEach((p, i) => {
+      const side = i < 5 ? 0 : 1, o = l.players[side ? i - 5 : i + 5];
+      const d = (a, b, j) => a && b ? a[j] - b[j] : null;
+      rows.push({ key: statKey(p.name, side ? l.red : l.blue), name: p.name, role: i % 5, win: (l.winner === "blue") === !side ? 1 : 0,
+        league: l.league, start: l.start,
+        f: { gd10: d(p.at10, o.at10, 0), ld10: d(p.at10, o.at10, 1), gd15: d(p.at15, o.at15, 0), ld15: d(p.at15, o.at15, 1),
+             cspm: p.end[2] / (l.len / 60), k: p.end[3], d: p.end[4], a: p.end[5],
+             ks: tk[side] ? p.end[3] / tk[side] : 0, gs: tg[side] ? p.end[0] / tg[side] : 0.2 } });
+    });
+  }
+  const weights = [], byRole = [0, 1, 2, 3, 4].map(r => rows.filter(x => x.role === r));
+  for (let r = 0; r < 5; r++) {
+    const R = byRole[r], w = {};
+    const wm = R.reduce((t, x) => t + x.win, 0) / Math.max(1, R.length);
+    for (const [f] of STAT_FEATS) {
+      const v = R.filter(x => x.f[f] != null);
+      if (v.length < 20) { w[f] = { m: 0, s: 1, c: 0 }; continue; }
+      const m = v.reduce((t, x) => t + x.f[f], 0) / v.length;
+      const s = Math.sqrt(v.reduce((t, x) => t + (x.f[f] - m) ** 2, 0) / (v.length - 1)) || 1;
+      const sw = Math.sqrt(wm * (1 - wm)) || 0.5;
+      const c = v.reduce((t, x) => t + (x.f[f] - m) / s * (x.win - wm), 0) / (v.length - 1) / sw;
+      w[f] = { m, s, c };
+    }
+    weights.push(w);
+  }
+  for (const x of rows) {
+    const w = weights[x.role]; let num = 0, den = 0;
+    for (const [f] of STAT_FEATS) { const q = w[f]; if (!q.c) continue; den += Math.abs(q.c); if (x.f[f] != null) num += q.c * (x.f[f] - q.m) / q.s; }
+    x.g = den ? num / den : 0;
+  }
+  // Result on game score, per role: a one-input logistic fit.
+  const fit = [];
+  for (let r = 0; r < 5; r++) {
+    let a = 0, b = 0;
+    for (let it = 0; it < 25; it++) {
+      let ga = 0, gb = 0, haa = 0, hab = 0, hbb = 0;
+      for (const x of byRole[r]) { const p = 1 / (1 + Math.exp(-(a + b * x.g))), q = p * (1 - p); ga += x.win - p; gb += (x.win - p) * x.g; haa += q; hab += q * x.g; hbb += q * x.g * x.g; }
+      hbb += 1e-3; const det = haa * hbb - hab * hab; if (!det) break;
+      a += (hbb * ga - hab * gb) / det; b += (haa * gb - hab * ga) / det;
+    }
+    fit.push({ a, b });
+  }
+  const per = new Map();
+  for (const x of rows) {
+    const k = x.key + "|" + x.role, P = per.get(k) || { key: x.key, name: x.name, role: x.role, n: 0, g: 0, wins: 0, exp: 0, top: 0, leagues: {} };
+    const ft = fit[x.role]; P.n++; P.g += x.g; P.wins += x.win; P.exp += 1 / (1 + Math.exp(-(ft.a + ft.b * x.g)));
+    P.leagues[x.league] = (P.leagues[x.league] || 0) + 1;
+    per.set(k, P);
+  }
+  const players = [...per.values()].map(P => ({ ...P, avg: P.g / P.n, winPct: P.wins / P.n, expPct: P.exp / P.n }));
+  const isTop = P => { const L = Object.entries(P.leagues).sort((a, b) => b[1] - a[1])[0][0]; const rl = resolveLeague(L) || L; return leagueLevel(rl) === 0 && !INTL_KEYWORDS.some(k => String(rl).toLowerCase().includes(k)); };
+  const ref = players.filter(P => P.n >= 3 && isTop(P)).map(P => P.avg);
+  const rm = ref.length >= 10 ? ref.reduce((a, b) => a + b, 0) / ref.length : 0;
+  const rs = ref.length >= 10 ? Math.sqrt(ref.reduce((a, b) => a + (b - rm) ** 2, 0) / (ref.length - 1)) || 1 : null;
+  for (const P of players) P.score = rs ? 50 + 10 * (P.avg - rm) / rs : null;
+  const byKey = new Map();
+  for (const P of players) { const cur = byKey.get(P.key); if (!cur || P.n > cur.n) byKey.set(P.key, P); }
+  _statScores = { byKey, weights, games: lines.length, refN: ref.length };
+  return _statScores;
+}
+function statOf(name) {
+  if (!_statLines || !_statLines.size) return null;
+  const s = statScores();
+  return s.byKey.get(statKey(name)) || null;
+}
+setTimeout(() => { try { statSync(); } catch (e) {} }, 20000);
+setInterval(() => { try { statSync(); } catch (e) {} }, 30 * 60000);
+
 function renderPlayerProfiles() {
   { const _sc = document.getElementById("players-scope"); if (_sc) _sc.innerHTML = loadingNoteHtml() + scopeBannerHtml(); }
   const entries  = ratedGames().filter(entryInScope);
@@ -12014,6 +12176,11 @@ function renderPlayerProfiles() {
     // Players with too few games to judge go last either way.
     const c = n => { const x = ctx.get(n); return x && x.carryN >= CARRY_MIN_GAMES ? x.carry : null; };
     players.sort((a, b) => (c(a) == null) - (c(b) == null) || (sortBy === "carry" ? c(b) - c(a) : c(a) - c(b)));
+  }
+  if (sortBy === "stats" || sortBy === "unrealized") {
+    if (!_statLines && !_statBusy) statLoadAll().then(() => renderPlayerProfiles());
+    const v = n => { const x = statOf(n); return !x || x.n < 3 || x.score == null ? null : sortBy === "stats" ? x.score : x.expPct - x.winPct; };
+    players.sort((a, b) => (v(a) == null) - (v(b) == null) || v(b) - v(a));
   }
   const listed = worstFirst ? [...players].reverse() : players;
 
@@ -12126,6 +12293,12 @@ function renderPlayerProfiles() {
               const v = c.carry, col = v >= 1 ? "var(--green)" : v <= -1 ? "#ff4d5e" : "var(--muted)";
               return ` \u00B7 <span style="color:${col};" title="How far your rank for him sits above his ranked teammates' average in the same games (${c.carryN} games)">carry ${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}</span>`;
             })()}</div>
+            ${(() => {
+              const x = statOf(name);
+              if (!x || x.n < 3 || x.score == null) return "";
+              const u = x.expPct - x.winPct, sc = Math.round(x.score);
+              return `<div style="font-size:11px;" title="From the recorder's stats in ${x.n} games: lane leads at 10 and 15, CS, K/D/A, kill and gold share, weighted by how much each goes with winning in his role. 50 = average S-tier player. Against the opponents he faced, so league strength isn't in it.">stats <b style="color:${sc >= 60 ? "var(--green)" : sc <= 40 ? "#ff4d5e" : "var(--text)"};">${sc}</b> <span style="color:var(--muted);">(${x.n} g)</span> \u00B7 <span title="Win rate his game stats say he should have, minus the one he has">should win ${Math.round(x.expPct * 100)}%, wins ${Math.round(x.winPct * 100)}%${Math.abs(u) >= 0.05 ? ` <b style="color:${u > 0 ? "var(--yellow)" : "var(--muted)"};">(${u > 0 ? `unrealized +${Math.round(u * 100)}%` : `beats his stats by ${Math.round(-u * 100)}%`})</b>` : ""}</span></div>`;
+            })()}
             ${(() => {
               const f = formOf.get(name);
               if (!f) return "";
@@ -26517,6 +26690,39 @@ function saveRecorderUrl(v) {
   clearTimeout(_recorderTimer);
   _recorderTimer = setTimeout(() => { testRecorder(); recPoll(true); }, 700);
 }
+let _oddsCheck = null;
+async function checkOddsFeed() {
+  const el = document.getElementById("odds-check-out"); if (!el) return;
+  const url = recorderUrl(), key = recorderCtlKey();
+  if (!url || !key) { el.innerHTML = `<span style="color:var(--yellow);">Set the recorder link and control key above first.</span>`; return; }
+  el.innerHTML = `<span style="color:var(--muted);">Asking OddsPapi…</span>`;
+  try {
+    const r = await fetch(url + "/odds/check", { headers: { "X-Control-Key": key }, cache: "no-store" });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 404) throw new Error("the recorder is older than 1.9: paste the new livebar-worker.js");
+    if (!j.ok) throw new Error(j.error || "HTTP " + r.status);
+    _oddsCheck = j;
+    const st = n => (j.steps || []).find(x => x.name === n) || {};
+    const b = st("bookmakers"), up = st("fixtures upcoming"), rc = st("fixtures recent"), mo = st("main odds");
+    const bad = (j.steps || []).filter(x => x.status >= 400 || x.error);
+    const line = (ok, t) => `<div>${ok ? "✅" : "⚠️"} ${t}</div>`;
+    el.innerHTML =
+      line(b.thunderpick && b.thunderpick.length, b.thunderpick && b.thunderpick.length ? `Thunderpick is on OddsPapi (${b.count} bookmakers in all).` : `Thunderpick not found among ${b.count || 0} bookmakers.`) +
+      line(up.withThunderpick > 0, `Next 14 days: ${up.count || 0} LoL matches, ${up.withThunderpick || 0} with Thunderpick, ${up.withOdds || 0} with Thunderpick odds.`) +
+      line(rc.withThunderpick > 0, `Last 60 days: ${rc.count || 0} LoL matches, ${rc.withThunderpick || 0} with Thunderpick.`) +
+      (mo.fixtures ? line(mo.fixtures.some(f => f.quotes > 0), `Prices read for ${mo.fixtures.length} match${mo.fixtures.length === 1 ? "" : "es"}: ${mo.fixtures.map(f => `${_stEsc(f.p1 || "?")} vs ${_stEsc(f.p2 || "?")} (${f.quotes} prices)`).join(", ")}.`) : "") +
+      (bad.length ? `<div style="color:#ff4d5e;">Errors: ${bad.map(x => `${_stEsc(x.name)} ${x.status || ""} ${_stEsc(JSON.stringify(x.error || x.text || "").slice(0, 160))}`).join("; ")}</div>` : "") +
+      `<button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;margin-top:6px;" onclick="copyOddsCheck(this)">Copy the full result</button>
+       <span style="font-size:11px;color:var(--muted);">to paste to Claude (no key in it)</span>`;
+  } catch (e) { el.innerHTML = `<span style="color:#ff4d5e;">${_stEsc(String(e.message || e))}</span>`; }
+}
+function copyOddsCheck(btn) {
+  if (!_oddsCheck) return;
+  const t = JSON.stringify(_oddsCheck);
+  const done = () => { if (btn) { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy the full result", 1500); } };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => { prompt("Copy this:", t); });
+  else prompt("Copy this:", t);
+}
 async function testRecorder() {
   const el = document.getElementById("recorder-status");
   if (!el) return;
@@ -35047,7 +35253,7 @@ function show(screen) {
     if (screen === "scores")     { renderScores(); autoLogTick("open"); }
     if (screen === "mhistory")   { renderMatchHistory(); autoLogTick("open"); }
     if (screen === "champions")  renderChampions();
-    if (screen === "players")    renderPlayerProfiles();
+    if (screen === "players")    { renderPlayerProfiles(); if (!_statLines) statLoadAll().then(() => { if (_statLines.size) renderPlayerProfiles(); }); }
     if (screen === "teamdrafts") renderTeamDrafts();
     if (screen === "draftrecord") renderDraftRecord();
     if (screen === "pastyears") renderPastYears();
