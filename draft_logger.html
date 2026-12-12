@@ -2767,7 +2767,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b260";
+const BUILD_VERSION = "2026.12.11-b261";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -12166,6 +12166,189 @@ function statOf(name) {
   if (!_statLines || !_statLines.size) return null;
   const s = statScores();
   return s.byKey.get(statKey(name)) || null;
+}
+// ── Game props (from forest): kill totals, kill handicaps, game time and
+// player kills, from the recorder's stat lines. Each line is a distribution
+// the page can price at any number you type in.
+const PROP_DAYS = 240, PROP_N = 15, PROP_SHRINK = 5;
+function propNormCdf(z) {   // Abramowitz–Stegun 7.1.26
+  const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+  const y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z / 2);
+  return z >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+// Chance the stat lands above line L.
+function propOver(d, L) {
+  if (!d || !isFinite(L)) return null;
+  if (d.t === "n") return 1 - propNormCdf((L - d.m) / d.s);
+  if (d.t === "mix2") return d.p * (1 - propNormCdf((L - d.a.m) / d.a.s)) + (1 - d.p) * (1 - propNormCdf((L - d.b.m) / d.b.s));
+  if (d.t === "neg") { const q = propOver(d.d, -L); return q == null ? null : 1 - q; }   // the other side of a handicap
+  if (d.t === "nb") {           // counts: P(X > L) = 1 − P(X ≤ floor L)
+    const k = Math.floor(L); if (k < 0) return 1;
+    let cdf = 0;
+    if (!(d.r > 0) || d.r > 1e4) { let pk = Math.exp(-d.m); for (let i = 0; i <= k; i++) { cdf += pk; pk *= d.m / (i + 1); } }
+    else { const q = d.r / (d.r + d.m); let pk = q ** d.r; for (let i = 0; i <= k; i++) { cdf += pk; pk *= (i + d.r) / (i + 1) * (1 - q); } }
+    return Math.max(0, 1 - cdf);
+  }
+  return null;
+}
+function propGameRows() {
+  if (!_statLines || !_statLines.size) return [];
+  const since = Date.now() - PROP_DAYS * 86400000;
+  const out = [];
+  for (const l of _statLines.values()) {
+    if (!l.players || l.players.length !== 10 || (l.winner !== "blue" && l.winner !== "red") || !(l.len > 600)) continue;
+    if (l.start && l.start < since) continue;
+    const k = [0, 5].map(o => l.players.slice(o, o + 5).reduce((t, p) => t + (Number(p.end && p.end[3]) || 0), 0));
+    out.push({ l, k, len: l.len / 60, wk: l.winner === "blue" ? k[0] - k[1] : k[1] - k[0] });
+  }
+  return out;
+}
+function propModel(a, b, pA, namesA, namesB) {
+  const rows = propGameRows();
+  const teamGames = code => rows.filter(r => r.l.blue === code || r.l.red === code)
+    .sort((x, y) => (y.l.start || 0) - (x.l.start || 0)).slice(0, PROP_N)
+    .map(r => { const s = r.l.blue === code ? 0 : 1; return { r, s, for: r.k[s], vs: r.k[1 - s], len: r.len }; });
+  const gA = teamGames(a), gB = teamGames(b);
+  if (gA.length < 3 || gB.length < 3) return { short: [[a, gA.length], [b, gB.length]].filter(x => x[1] < 3) };
+  // League context: games from the leagues these two teams played in.
+  const lg = new Set([...gA, ...gB].map(x => x.r.l.league));
+  const pool = rows.filter(r => lg.has(r.l.league));
+  const mean = v => v.reduce((t, x) => t + x, 0) / v.length;
+  const sd = (v, m = mean(v)) => Math.sqrt(v.reduce((t, x) => t + (x - m) ** 2, 0) / Math.max(1, v.length - 1));
+  const totals = pool.map(r => r.k[0] + r.k[1]), sdTot = sd(totals);
+  const lens = pool.map(r => r.len), avgLen = mean(lens), sdLen = sd(lens);
+  const winK = pool.map(r => (r.k[0] + r.k[1] + r.wk) / 2), loseK = pool.map(r => (r.k[0] + r.k[1] - r.wk) / 2);
+  const poolW = mean(winK), poolL = mean(loseK), sdW = sd(winK), sdL = sd(loseK), sdM = sd(pool.map(r => r.wk));
+  const shrink = (v, prior) => (v.reduce((t, x) => t + x, 0) + PROP_SHRINK * prior) / (v.length + PROP_SHRINK);
+  // Kills scored and allowed in wins and in losses, each pulled toward the
+  // league's winner/loser average, so the lines follow the Lab's win chance.
+  const split = g => {
+    const won = g.filter(x => (x.r.l.winner === "blue") === (x.s === 0)), lost = g.filter(x => !won.includes(x));
+    return { wFor: shrink(won.map(x => x.for), poolW), wVs: shrink(won.map(x => x.vs), poolL),
+             lFor: shrink(lost.map(x => x.for), poolL), lVs: shrink(lost.map(x => x.vs), poolW) };
+  };
+  const A = split(gA), B = split(gB);
+  const aWins = { a: (A.wFor + B.lVs) / 2, b: (B.lFor + A.wVs) / 2 };    // kills for A and B when A wins
+  const bWins = { a: (A.lFor + B.wVs) / 2, b: (B.wFor + A.lVs) / 2 };
+  const mix = (x, y, sA, sB) => ({ t: "mix2", p: pA, a: { m: x, s: sA }, b: { m: y, s: sB ?? sA } });
+  const lamA = pA * aWins.a + (1 - pA) * bWins.a, lamB = pA * aWins.b + (1 - pA) * bWins.b;
+  const lenA = shrink(gA.map(x => x.len), avgLen), lenB = shrink(gB.map(x => x.len), avgLen);
+  const out = {
+    n: [gA.length, gB.length], pool: pool.length,
+    total: mix(aWins.a + aWins.b, bWins.a + bWins.b, sdTot),
+    margin: mix(aWins.a - aWins.b, bWins.a - bWins.b, sdM),     // A's kills minus B's
+    len: { t: "n", m: (lenA + lenB) / 2, s: sdLen },
+    teamA: mix(aWins.a, bWins.a, sdW, sdL), teamB: mix(aWins.b, bWins.b, sdL, sdW),
+    players: [],
+  };
+  const forA = shrink(gA.map(x => x.for), (poolW + poolL) / 2), forB = shrink(gB.map(x => x.for), (poolW + poolL) / 2);
+  // Player kills: his recent kills per game, pulled toward his role's average,
+  // then scaled by how many kills his team is expected to get in this game.
+  const roleK = [0, 1, 2, 3, 4].map(r => { const v = pool.flatMap(g => [g.l.players[r], g.l.players[r + 5]]).map(p => Number(p.end[3]) || 0); return { m: mean(v), v: sd(v) ** 2 }; });
+  const playerGames = new Map();
+  for (const r of rows) r.l.players.forEach((p, i) => {
+    const key = statKey(p.name, i < 5 ? r.l.blue : r.l.red);
+    if (!playerGames.has(key)) playerGames.set(key, []);
+    playerGames.get(key).push({ k: Number(p.end[3]) || 0, role: i % 5, start: r.l.start || 0 });
+  });
+  const addTeam = (names, code, lam, teamFor) => (names || []).forEach((nm, idx) => {   // lam: expected team kills this game
+    const g = (playerGames.get(statKey(nm, code)) || []).sort((x, y) => y.start - x.start).slice(0, 20);
+    const role = g.length ? g[0].role : idx % 5;
+    const prior = roleK[role].m;
+    if (!(prior >= 0)) return;
+    const m = shrink(g.map(x => x.k), prior) * (lam / teamFor);
+    const ex = roleK[role].v - roleK[role].m;          // spread beyond a plain count
+    out.players.push({ name: nm, team: code, n: g.length, d: { t: "nb", m, r: ex > 0 ? roleK[role].m ** 2 / ex : 0 } });
+  });
+  addTeam(namesA, a, lamA, forA); addTeam(namesB, b, lamB, forB);
+  return out;
+}
+function propMean(d) {
+  if (d.t === "mix2") return d.p * d.a.m + (1 - d.p) * d.b.m;
+  if (d.t === "neg") return -propMean(d.d);
+  return d.m;
+}
+// The x.5 line nearest an even chance.
+function propLine(d, step = 1) {
+  let best = null;
+  const c = propMean(d);
+  for (let L = Math.max(step === 1 ? 0.5 : 0, Math.floor(c) - 20.5); L <= Math.floor(c) + 20.5; L += step) {
+    const p = propOver(d, L); if (p == null) continue;
+    if (!best || Math.abs(p - 0.5) < Math.abs(best.p - 0.5)) best = { L, p };
+  }
+  return best ? best.L : 0.5;
+}
+// ── Event futures (from forest): unique champions and their pace, the
+// most-picked champion race, and the longest game, for one event so far.
+function eventFuturesList() {
+  const since = Date.now() - 60 * 86400000, by = new Map();
+  for (const e of loadAllGameData()) {
+    const lg = resolveLeague(e.league || "") || e.league, d = String(e.date || "").slice(0, 10);
+    if (!lg || d.length < 10 || Date.parse(d) < since) continue;
+    const k = lg + "|" + d.slice(0, 4);
+    const r = by.get(k) || { key: k, league: lg, year: d.slice(0, 4), n: 0, last: "" };
+    r.n++; if (d > r.last) r.last = d; by.set(k, r);
+  }
+  return [...by.values()].sort((a, b) => b.last.localeCompare(a.last));
+}
+function eventFutures(key, gamesLeft) {
+  const [lg, yr] = key.split("|");
+  const games = loadAllGameData().filter(e => (resolveLeague(e.league || "") || e.league) === lg && String(e.date || "").slice(0, 4) === yr)
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const seen = new Set(), curve = [], count = new Map();
+  games.forEach((e, i) => {
+    for (const s of ["blue", "red"]) for (const c of (e.champions && e.champions[s]) || []) {
+      const n = normChamp(c); if (!n) continue;
+      seen.add(n); count.set(n, (count.get(n) || 0) + 1);
+    }
+    curve.push(seen.size);
+  });
+  const n = games.length, left = Math.max(0, Math.round(gamesLeft || 0));
+  // Unique champions to come: Chao's estimate of how many champions are still
+  // unpicked (from how many were picked once and twice), then how many of those
+  // the remaining picks should reach (Chao et al. 2014 extrapolation).
+  let proj = seen.size, fit = null;
+  if (n >= 8) {
+    const N = [...count.values()].reduce((t, x) => t + x, 0);
+    const f1 = [...count.values()].filter(x => x === 1).length, f2 = [...count.values()].filter(x => x === 2).length;
+    const f0 = f2 > 0 ? (N - 1) / N * f1 * f1 / (2 * f2) : (N - 1) / N * f1 * (f1 - 1) / 2;
+    const m = left * 10;
+    const add = f0 > 0 && f1 > 0 ? f0 * (1 - (1 - f1 / (N * f0 + f1)) ** m) : 0;
+    fit = { f0, f1, f2 };
+    proj = seen.size + add;
+  }
+  // Champion race: each champion's pick rate over the last 20 games carries
+  // on for the games left; 4,000 runs give each one's chance to finish top.
+  const recent = games.slice(-20), rate = new Map();
+  for (const e of recent) for (const s of ["blue", "red"]) for (const c of (e.champions && e.champions[s]) || []) { const k = normChamp(c); if (k) rate.set(k, (rate.get(k) || 0) + 1 / recent.length); }
+  const top = [...count.entries()].sort((x, y) => y[1] - x[1]).slice(0, 8).map(([c, k]) => ({ champ: c, picks: k, rate: Math.min(1, rate.get(c) || 0), win: 0 }));
+  const RUNS = left ? 4000 : 1;
+  for (let r = 0; r < RUNS; r++) {
+    let best = -1, who = [];
+    for (const t of top) {
+      let k = t.picks;
+      for (let g = 0; g < left; g++) if (Math.random() < t.rate) k++;
+      if (k > best) { best = k; who = [t]; } else if (k === best) who.push(t);
+    }
+    for (const t of who) t.win += 1 / who.length / RUNS;
+  }
+  for (const t of top) t.proj = t.picks + t.rate * left;
+  // Longest game, from the recorder's stat lines for this event.
+  let longest = null, lens = [];
+  if (_statLines) for (const l of _statLines.values()) {
+    const d = l.start ? new Date(l.start).toISOString().slice(0, 10) : "";
+    if (!(l.len > 600) || d.slice(0, 4) !== yr || (resolveLeague(l.league || "") || l.league) !== lg) continue;
+    lens.push(l.len / 60);
+    if (!longest || l.len > longest.len) longest = l;
+  }
+  let beat = null;
+  if (longest && lens.length >= 8) {
+    const m = lens.reduce((t, x) => t + x, 0) / lens.length;
+    const s = Math.sqrt(lens.reduce((t, x) => t + (x - m) ** 2, 0) / (lens.length - 1));
+    const q = 1 - propNormCdf((longest.len / 60 - m) / s);
+    beat = 1 - (1 - q) ** left;
+  }
+  return { league: lg, year: yr, n, left, unique: seen.size, proj, fit, top, longest, lensN: lens.length, beat };
 }
 setTimeout(() => { try { statSync(); } catch (e) {} }, 20000);
 setInterval(() => { try { statSync(); } catch (e) {} }, 30 * 60000);
@@ -37666,13 +37849,15 @@ LAB.VARIANTS.push(
           <span class="chip ${agree ? "agree" : "split"}">${agree ? "all models agree" : "models split"}</span></div>
         <div class="others">${others}</div>
         ${marketsSection(e, main.p, bo, wA, wB, a, b)}
+        ${propsSection(e, main.p, a, b, rA, rB, R)}
         ${h2hHtml}
         ${seriesHtml}
         ${draftHtml}
         <details style="margin-top:8px" data-k="ros:${esc(e.match?.id || e.id)}"><summary>Rosters used</summary><div class="tiny muted">${esc(a)}: ${ros(a)}<br>${esc(b)}: ${ros(b)}<br>Each team's lineup from its most recent game.</div></details>
       </div>`);
     }
-    el.innerHTML = cards.length ? cards.join("") : `<div class="card empty">No matches scheduled in the next week.</div>`;
+    let evf = ""; try { evf = eventFuturesHtml(); } catch (err) { evf = ""; }
+    el.innerHTML = evf + (cards.length ? cards.join("") : `<div class="card empty">No matches scheduled in the next week.</div>`);
     // Panels you opened stay open when the card refreshes.
     el.querySelectorAll("details[data-k]").forEach(dt => { if (openPanels.has(dt.dataset.k)) dt.open = true; });
     if (!el._watch) {
@@ -37811,6 +37996,109 @@ LAB.VARIANTS.push(
       <div class="others">${sc}</div>
       <div class="others" style="margin-top:6px">${ln}</div>
       <div class="tiny muted pm-status" style="margin-top:4px">${typeof bettorUrl === "function" && bettorUrl() ? "Reading Polymarket's prices when this opens…" : "Connect the bettor to see Polymarket's prices beside these."}</div></details>`;
+  }
+  // ── Game props panel: per-game lines from the recorder's stat lines.
+  function propsSection(e, pGame, a, b, rA, rB, R) {
+    if (pGame == null || typeof propModel !== "function") return "";
+    const id = String(e.match?.id || e.id);
+    const dk = `pr:${id}`;
+    if (!_statLines) { statLoadAll().then(() => { if (_statLines.size) renderUpcoming(); }); return ""; }
+    if (!_statLines.size) return "";
+    const names = r => r ? r.players.map(h => (R && R.all && R.all.display.get(h)) || h) : [];
+    const pm = propModel(a, b, pGame, names(rA), names(rB));
+    if (pm.short) return `<details style="margin-top:8px" data-k="${esc(dk)}"><summary>Game props</summary><div class="tiny muted">Not enough recorded games yet: ${pm.short.map(([t, n]) => `${esc(t)} has ${n}`).join(", ")} (needs 3).</div></details>`;
+    const tp = tpLoad()[id] || {};
+    const aKillFav = propMean(pm.margin) >= 0, fav = aKillFav ? a : b;
+    const mFav = aKillFav ? pm.margin : { t: "neg", d: pm.margin };
+    const mmss = m => `${Math.floor(m)}:${String(Math.round((m % 1) * 60)).padStart(2, "0")}`;
+    const rows = [
+      ["total", "Total kills", pm.total, 1, `expected ${propMean(pm.total).toFixed(1)}`],
+      ["ka", `${esc(a)} kills`, pm.teamA, 1, `expected ${propMean(pm.teamA).toFixed(1)}`],
+      ["kb", `${esc(b)} kills`, pm.teamB, 1, `expected ${propMean(pm.teamB).toFixed(1)}`],
+      ["hc", `${esc(fav)} kill handicap (−line)`, mFav, 1, `expected margin ${Math.abs(propMean(pm.margin)).toFixed(1)} · game ${pct(pGame)} ${esc(a)}`],
+      ["len", "Game time (minutes)", pm.len, 0.5, `expected ${mmss(pm.len.m)}`],
+      ...pm.players.map((p, i) => [`pk${i}`, `${esc(p.name)} kills`, p.d, 1, `expected ${p.d.m.toFixed(1)}${p.n < 5 ? ` · only ${p.n} game${p.n === 1 ? "" : "s"}` : ""}`]),
+    ];
+    const odds = v => { const o = Number(v); return o > 1 ? o : ""; };
+    const html = rows.map(([k, label, d, step, note]) => {
+      const L = Number(tp[`P${k}`]) || propLine(d, step);
+      return `<div class="lab">${label}<div class="tiny muted">${note}</div></div>
+        <div class="pk"><input class="pr-line" data-k="${k}" data-d='${esc(JSON.stringify(d))}' inputmode="decimal" value="${L}" style="width:50px;font-size:11px;padding:1px 4px"> <span class="pr-ou"></span></div>
+        <div class="pc">TP o <input class="pr-tp" data-k="${k}" data-s="o" inputmode="decimal" value="${odds(tp[`P${k}o`])}" placeholder="odds" style="width:44px;font-size:11px;padding:1px 3px">
+          u <input class="pr-tp" data-k="${k}" data-s="u" inputmode="decimal" value="${odds(tp[`P${k}u`])}" placeholder="odds" style="width:44px;font-size:11px;padding:1px 3px"> <span class="pr-edge"></span></div>`;
+    }).join("");
+    setTimeout(() => {
+      const box = document.querySelector(`details[data-k="${CSS.escape(dk)}"]`);
+      if (!box || box._wired) return; box._wired = true;
+      const paint = k => {
+        const li = box.querySelector(`.pr-line[data-k="${k}"]`); if (!li) return;
+        const d = JSON.parse(li.dataset.d), L = Number(li.value.replace(",", "."));
+        const po = propOver(d, L), ou = li.parentElement.querySelector(".pr-ou"), ed = box.querySelector(`.pr-tp[data-k="${k}"]`).parentElement.querySelector(".pr-edge");
+        if (po == null) { ou.textContent = ""; ed.textContent = ""; return; }
+        const fair = p => p > 0.001 ? (1 / p).toFixed(2) : "–";
+        ou.innerHTML = `o ${pct(po)} (${fair(po)}) · u ${pct(1 - po)} (${fair(1 - po)})`;
+        const o = Number(box.querySelector(`.pr-tp[data-k="${k}"][data-s="o"]`).value.replace(",", "."));
+        const u = Number(box.querySelector(`.pr-tp[data-k="${k}"][data-s="u"]`).value.replace(",", "."));
+        ed.innerHTML = [o > 1 ? `o ${edgeHtml(po, 1 / o)}` : "", u > 1 ? `u ${edgeHtml(1 - po, 1 / u)}` : ""].filter(Boolean).join(" ");
+      };
+      box.querySelectorAll(".pr-line").forEach(li => paint(li.dataset.k));
+      box.addEventListener("input", ev => {
+        const t = ev.target, k = t.dataset.k; if (!k) return;
+        const v = Number(t.value.replace(",", "."));
+        if (t.classList.contains("pr-line")) tpSave(id, `P${k}`, isFinite(v) && t.value.trim() !== "" ? v : null);
+        else tpSave(id, `P${k}${t.dataset.s}`, v > 1 ? v : null);
+        paint(k);
+      });
+    }, 0);
+    return `<details style="margin-top:8px" data-k="${esc(dk)}"><summary>Game props (per game)</summary>
+      <div class="tiny muted" style="margin:4px 0">From ${esc(a)}'s last ${pm.n[0]} and ${esc(b)}'s last ${pm.n[1]} recorded games, against ${pm.pool} games in their leagues (last ${PROP_DAYS} days). Change any line to Thunderpick's and type its odds to see the edge (model chance minus price, in points). Kill lines follow the Lab's game pick: each team's kills in its wins and in its losses, weighted by the win chance. Kill handicap o = ${esc(fav)} wins the kills by more than the line.</div>
+      <div class="others">${html}</div></details>`;
+  }
+  // ── Event futures card (top of the upcoming list).
+  const EVF_KEY = "draftlogger_event_futures_v1";
+  const evfLoad = () => { try { return JSON.parse(localStorage.getItem(EVF_KEY) || "{}"); } catch { return {}; } };
+  const evfSave = v => { try { localStorage.setItem(EVF_KEY, JSON.stringify(v)); } catch {} };
+  function evfScheduleLeft(lg) {
+    const exp = { 1: 1, 3: 2.5, 5: 4.125 };      // games a series runs on average at even odds
+    let n = 0, m = 0;
+    for (const e of state.allEvents || []) {
+      if (e.type !== "match" || e.state === "completed") continue;
+      if ((resolveLeague(e.league?.name || "") || e.league?.name) !== lg) continue;
+      const bo = e.match?.strategy?.count || 1, played = (e.match?.teams || []).reduce((t, x) => t + (x.result?.gameWins || 0), 0);
+      n += Math.max(0, (exp[bo] || bo) - played); m++;
+    }
+    return { games: Math.round(n), matches: m };
+  }
+  function eventFuturesHtml() {
+    if (typeof eventFutures !== "function") return "";
+    const list = eventFuturesList(); if (!list.length) return "";
+    const st = evfLoad(), key = list.some(x => x.key === st.sel) ? st.sel : list[0].key;
+    const lg = key.split("|")[0], sch = evfScheduleLeft(lg);
+    const typed = st.left && st.left[key] != null ? Number(st.left[key]) : null;
+    const left = typed != null && isFinite(typed) ? typed : sch.games;
+    const f = eventFutures(key, left);
+    const mmss = sec => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}`;
+    const race = f.top.map(t => `<div class="lab">${esc(t.champ)}</div><div class="pk">${t.picks} picks${f.left ? ` → ~${t.proj.toFixed(0)}` : ""}</div><div class="pc">${f.left ? `most picked ${pct(t.win)}` : ""}</div>`).join("");
+    const lng = f.longest ? `${mmss(f.longest.len)} · ${esc(f.longest.blue)} vs ${esc(f.longest.red)}${f.longest.start ? " · " + new Date(f.longest.start).toLocaleDateString([], { month: "short", day: "numeric" }) : ""}` : "no recorded games";
+    setTimeout(() => {
+      const box = document.getElementById("evf-card"); if (!box || box._wired) return; box._wired = true;
+      box.querySelector(".evf-sel").addEventListener("change", ev => { const v = evfLoad(); v.sel = ev.target.value; evfSave(v); renderUpcoming(); });
+      box.querySelector(".evf-left").addEventListener("change", ev => {
+        const v = evfLoad(); v.left = v.left || {}; const x = ev.target.value.trim();
+        if (x === "") delete v.left[key]; else v.left[key] = Math.max(0, Number(x) || 0);
+        evfSave(v); renderUpcoming();
+      });
+    }, 0);
+    return `<div class="card" id="evf-card"><div class="match-top"><span>Event futures</span>
+        <select class="evf-sel" style="font-size:11px">${list.map(x => `<option value="${esc(x.key)}"${x.key === key ? " selected" : ""}>${esc(x.league)} ${esc(x.year)} (${x.n})</option>`).join("")}</select></div>
+      <div class="tiny muted" style="margin:4px 0">${f.n} games so far · games left <input class="evf-left" inputmode="numeric" value="${left}" style="width:44px;font-size:11px;padding:1px 4px">
+        ${typed != null ? "(your number; clear it to use the schedule)" : `(from the ${sch.matches} match${sch.matches === 1 ? "" : "es"} on the schedule; type the real number if more are coming)`}</div>
+      <div class="others">
+        <div class="lab">Unique champions</div><div class="pk">${f.unique}${f.left && f.fit ? ` → ~${f.proj.toFixed(0)}` : ""}</div><div class="pc">${f.fit ? `about ${Math.round(f.fit.f0)} champions look unpicked so far (from the one- and two-pick champions)` : f.n < 8 ? "needs 8 games for a pace" : ""}</div>
+        <div class="lab">Longest game</div><div class="pk">${lng}</div><div class="pc">${f.beat != null ? `beaten in the games left: ${pct(f.beat)}` : f.longest ? "needs 8 recorded games for a chance" : ""}</div>
+      </div>
+      <div class="tiny muted" style="margin:8px 0 2px">Most-picked champion race${f.left ? " (each champion's pick rate over the last 20 games, run 4,000 times to the end)" : ""}</div>
+      <div class="others">${race}</div></div>`;
   }
   function seriesSection(e, R) {
     const s = state.series.get(e.match?.id || e.id);
@@ -38058,6 +38346,8 @@ let _rvCache = null;
     seriesProb: (p, bo) => LAB.seriesProb(p, bo),
     seriesMarkets: (p, bo, a, b) => seriesMarkets(p, bo, a || 0, b || 0),
     marketsSection: (e, p, bo, wA, wB, a, b) => marketsSection(e, p, bo, wA, wB, a, b),
+    eventFuturesHtml: () => eventFuturesHtml(),
+    propsSection: (e, p, a, b, rA, rB, R) => propsSection(e, p, a, b, rA, rB, R || state.run),
     // Per game: the champion model's win chance for blue minus the player
     // model's (same games, each predicted before it was played).
     whyNoDraft: id => LAB.noDraftWhy.get(id) || null,
