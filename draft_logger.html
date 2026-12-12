@@ -2767,7 +2767,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b262";
+const BUILD_VERSION = "2026.12.11-b263";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -10328,9 +10328,16 @@ function soloByPlayer() {
   return map;
 }
 
+function mhWinCurveHtml(e) {
+  const g = riotGameId(e.id); if (!g || typeof lwpCurveSvg !== "function") return "";
+  if (!_statLines) { if (!mhWinCurveHtml._loading) { mhWinCurveHtml._loading = true; statLoadAll().then(() => { try { renderMatchHistory(); } catch (err) {} }); } return ""; }
+  const l = _statLines.get(String(g)); if (!l) return "";
+  const svg = lwpCurveSvg(l); if (!svg) return "";
+  return `<div><div style="font-size:11px;font-weight:600;color:var(--muted);margin-bottom:4px;">WIN CHANCE THROUGH THE GAME <span style="font-weight:400;">(${drEsc(l.blue)} up, ${drEsc(l.red)} down)</span></div>${svg}</div>`;
+}
 function mhRatePanelHtml(e) {
-  const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e), rc = mhResultCheckHtml(e);
-  return (rc ? rc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
+  const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e), rc = mhResultCheckHtml(e), wc = mhWinCurveHtml(e);
+  return (rc ? rc + `<div style="height:10px;"></div>` : "") + (wc ? wc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
     (fs ? fs + `<div style="height:10px;"></div>` : "") +
     (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") +
     (mhPickTypeHtml(e) ? mhPickTypeHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
@@ -20605,6 +20612,45 @@ function fdRecorderCards(scope, since) {
       method: `Teams with 6+ recorded games in this selection. "Win ahead" counts games where the team was 1,000+ gold up at that minute (games in brackets). 15→25 is how much the gold lead changed between those minutes.`,
       post: `Best early teams by gold at 15: ${teams.slice(0, 5).map(r => `${r.code} ${k(r.gd)}`).join(", ")}. (${games.length} games)` });
   }
+  // 5. The live win-chance model: what each thing is worth, and its check
+  const lm = typeof lwpModel === "function" ? lwpModel() : null;
+  if (lm && lm.ready) {
+    const w = lm.w, base = 20 * 60;
+    const at = (gold, extra) => { const x = lwpX(base, [base, gold, 0, 0, 0, 0, 0, 0], [base, 0, 0, 0, 0, 0, 0, 0]); for (const [i, v] of extra) x[i] += v; return lwpP(w, x) * 100 - 50; };
+    const items = [["+1k gold", at(1000, [])], ["+1 kill", at(0, [[2, 1]])], ["+1 tower", at(0, [[3, 1]])], ["+1 inhibitor", at(0, [[4, 1]])],
+                   ["+1 baron", at(0, [[5, 1]])], ["+1 dragon", at(0, [[6, 1]])], ["Soul", at(0, [[6, 4], [7, 1]]) - at(0, [[6, 4]])], ["Elder", at(0, [[8, 1]])]];
+    // tak's example: two dragons and a 1k lead at 15.
+    const ex = lwpP(w, lwpX(900, [900, 1000, 0, 0, 0, 0, 2, 0], [900, 0, 0, 0, 0, 0, 0, 0])) * 100;
+    out.push({ id: "lwp", title: "Live win chance: what each thing is worth",
+      headline: `At 20 minutes, on top of the gold it brings (gold and everything else held equal): a baron is worth <b>${pts(items[4][1])}</b>, a dragon ${pts(items[5][1])}, a tower ${pts(items[2][1])}, 1k gold ${pts(items[0][1])}. Two dragons and a 1k lead at 15: <b>${ex.toFixed(0)}%</b>, not a lock. ${lm.beats ? `The fitted model beat the rough bar on the newest ${lm.test} games (log loss ${lm.llFit.toFixed(3)} against ${lm.llRough.toFixed(3)}), so Live and Watch use it.` : `It hasn't beaten the rough bar on the newest ${lm.test} games yet (log loss ${lm.llFit.toFixed(3)} against ${lm.llRough.toFixed(3)}), so Live and Watch keep the rough bar.`}`,
+      chart: fdBars(items.map(([label, v]) => ({ label, vals: [{ v, color: "var(--blue)", label: pts(v) }] })), { yMin: -5, yMax: 40, ref: 0, unit: "" })
+        + `<div style="font-size:11px;color:var(--muted);margin-top:6px;">Check on the newest ${lm.test} games: ${lm.cal.map(c => `said ${Math.round(c.pred * 100)}% → won ${Math.round(c.won * 100)}%`).join(" · ")}</div>`,
+      method: `A logistic fit on every recorded frame from 5:00 (${lm.n} games, each game weighted equally): gold lead (with its own fade as the game goes on), kills, towers, inhibitors, barons, dragons, soul and elder, all as differences. Fitted on the oldest 80% first and scored on the newest 20% to decide if it replaces the rough bar. The bars are win chance points over 50% at 20:00. Objectives are measured with gold held equal, and taking one also brings gold, so the total swing from taking one is its bar plus the gold it gave.`,
+      post: `What things are worth at 20 min, everything else even: baron ${pts(items[4][1])}, dragon ${pts(items[5][1])}, tower ${pts(items[2][1])}, 1k gold ${pts(items[0][1])}. (${lm.n} pro games)` });
+    // 6. Blown leads, by region (forest: "the West throws unthrowable leads")
+    const REG = l => { const x = resolveLeague(l || "") || l || ""; return ["LCK", "LPL", "LCP"].includes(x) ? "East" : ["LEC", "LCS", "LTA", "CBLOL"].includes(x) ? "West" : null; };
+    const reg = new Map(), blown = [];
+    for (const l of games) {
+      const r = REG(l.league); const c = lwpCurve(l); if (!c || !c.length) continue;
+      const g20 = _fdGoldAt(l, 1200);
+      for (const side of ["blue", "red"]) {
+        const peak = Math.max(...c.map(p => side === "blue" ? p[1] : 1 - p[1])), lost = l.winner !== side, lead20 = g20 == null ? null : side === "blue" ? g20 : -g20;
+        if (r && peak >= 0.8) { const q = reg.get(r) || [0, 0]; q[1]++; if (lost) q[0]++; reg.set(r, q); }
+        if (lost && lead20 != null && lead20 >= 3000) blown.push({ l, team: l[side], vs: l[side === "blue" ? "red" : "blue"], lead20, peak });
+      }
+    }
+    const rr = [...reg.entries()].filter(([, v]) => v[1] >= 20);
+    if (rr.length || blown.length) {
+      const day = l => l.start ? new Date(l.start).toLocaleDateString([], { month: "short", day: "numeric" }) : "";
+      blown.sort((a, b) => b.lead20 - a.lead20);
+      out.push({ id: "blown", title: "Who throws leads?",
+        headline: rr.length ? `Teams that reached an 80% win chance and still lost: ${rr.map(([k, v]) => `<b>${k}</b> ${_fdPct(...v).toFixed(1)}% (${v[0]} of ${v[1]})`).join(", ")}.` : `Not enough games per region yet.`,
+        chart: (rr.length ? fdBars(rr.map(([k, v]) => ({ label: k, sub: v[1] + " games", vals: [{ v: _fdPct(...v), ci: _fdHalf(...v), color: k === "West" ? "var(--blue)" : "var(--red)", label: _fdPct(...v).toFixed(1) }] })), { yMin: 0, yMax: 30 }) : "")
+          + (blown.length ? `<div style="font-size:12px;line-height:1.8;margin-top:6px;"><b>Lost after leading by 3k+ at 20:</b>${blown.slice(0, 12).map(b => `<div>${esc(b.team)} vs ${esc(b.vs)} · +${(b.lead20 / 1000).toFixed(1)}k at 20 · peaked ${Math.round(b.peak * 100)}% · ${esc(resolveLeague(b.l.league || "") || b.l.league || "")} ${day(b.l)}</div>`).join("")}</div>` : ""),
+        method: `Peak win chance from the live model's curve for each game. East = LCK, LPL, LCP; West = LEC, LCS, LTA, CBLOL; internationals and other leagues aren't split. A 3k gold lead at 20 is forest's line for an "unthrowable" lead.`,
+        post: `Throwing an 80%+ win chance: ${rr.map(([k, v]) => `${k} ${_fdPct(...v).toFixed(1)}% (${v[1]} games)`).join(", ")}.` });
+    }
+  }
   return out;
 }
 // ── Findings: checking the stats people quote ─────────────────────────────
@@ -27727,6 +27773,113 @@ function roughBlueProb(frame) {
   return 1 / (1 + Math.exp(-logit));
 }
 
+// ── Live win chance: fitted from the recorder's games ────────────────────────
+// Blue's chance from the state at any minute: gold lead (and how it matters
+// less as the game goes on), kills, towers, inhibitors, barons, dragons, soul
+// and elder. Fitted on both sides of every frame, so it has no side bias.
+// It only replaces the rough bar once it beats it on games it wasn't fitted on.
+const LWP_MIN_GAMES = 150, LWP_FEATS = ["gold", "goldLate", "kills", "towers", "inhibs", "barons", "drakes", "soul", "elder"];
+let _lwp = null, _lwpKey = "";
+// Features from counts: [sec, gold, kills, towers, inhibs, barons, drakes(non-elder), elder] per side.
+function lwpX(t, b, r) {
+  const T = Math.max(t / 60, 8), gd = (b[1] - r[1]) / 1000;
+  return [gd * Math.sqrt(15 / T), gd, b[2] - r[2], b[3] - r[3], b[4] - r[4], b[5] - r[5], b[6] - r[6], (b[6] >= 4) - (r[6] >= 4), b[7] - r[7]];
+}
+// A recorded game's frames as feature rows. Elder is told apart by the
+// dragon list at the end of the game, in the order the dragons were taken.
+function lwpFramesOf(l) {
+  if (!Array.isArray(l.tl) || l.tl.length < 10) return [];
+  const types = { blue: ((l.drakes && l.drakes.blue) || []).map(x => String(x).toLowerCase()), red: ((l.drakes && l.drakes.red) || []).map(x => String(x).toLowerCase()) };
+  const split = (n, side) => { const ty = types[side].slice(0, n); const e = ty.filter(x => x === "elder").length; return [n - e, e]; };
+  return l.tl.filter(f => f[0] >= 300).map(f => {
+    const [bd, be] = split(f[6], "blue"), [rd, re] = split(f[12], "red");
+    return { t: f[0], x: lwpX(f[0], [f[0], f[1], f[2], f[3], f[4], f[5], bd, be], [f[0], f[7], f[8], f[9], f[10], f[11], rd, re]) };
+  });
+}
+function lwpFit(games) {
+  const K = LWP_FEATS.length, w = new Array(K).fill(0), rows = [];
+  for (const l of games) {
+    const fr = lwpFramesOf(l), y = l.winner === "blue" ? 1 : 0, wt = fr.length ? 1 / fr.length : 0;
+    for (const f of fr) rows.push([f.x, y, wt]);
+  }
+  for (let it = 0; it < 40; it++) {
+    const g = new Array(K).fill(0), H = Array.from({ length: K }, (_, i) => Array.from({ length: K }, (_, j) => i === j ? 0.05 : 0));   // small ridge
+    for (const [x, y, wt] of rows) for (const [xs, ys] of [[x, y], [x.map(v => -v), 1 - y]]) {
+      let z = 0; for (let i = 0; i < K; i++) z += w[i] * xs[i];
+      const p = 1 / (1 + Math.exp(-z)), q = p * (1 - p) * wt;
+      for (let i = 0; i < K; i++) { g[i] += (ys - p) * xs[i] * wt; for (let j = 0; j < K; j++) H[i][j] += q * xs[i] * xs[j]; }
+    }
+    for (let i = 0; i < K; i++) g[i] -= 0.05 * w[i];
+    // Solve H·d = g (Gaussian elimination).
+    const A = H.map((row, i) => [...row, g[i]]);
+    for (let c = 0; c < K; c++) {
+      let piv = c; for (let r = c + 1; r < K; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+      [A[c], A[piv]] = [A[piv], A[c]]; if (!A[c][c]) continue;
+      for (let r = 0; r < K; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k <= K; k++) A[r][k] -= f * A[c][k]; }
+    }
+    let step = 0;
+    for (let i = 0; i < K; i++) { const d = A[i][i] ? A[i][K] / A[i][i] : 0; w[i] += d; step += Math.abs(d); }
+    if (step < 1e-6) break;
+  }
+  return w;
+}
+const lwpP = (w, x) => { let z = 0; for (let i = 0; i < w.length; i++) z += w[i] * x[i]; z = Math.max(-6, Math.min(6, z)); return 1 / (1 + Math.exp(-z)); };
+// The rough bar's formula on the same features, for the comparison.
+const lwpRough = x => { const z = 0.42 * x[0] + 0.15 * x[3] + 0.5 * x[4] + 0.35 * x[5] + 0.15 * x[6] + 0.6 * x[7] + 0.8 * x[8]; return 1 / (1 + Math.exp(-Math.max(-4, Math.min(4, z)))); };
+function lwpModel() {
+  if (!_statLines) return null;
+  const games = [..._statLines.values()].filter(l => Array.isArray(l.tl) && l.tl.length >= 10 && (l.winner === "blue" || l.winner === "red"))
+    .sort((a, b) => (a.start || 0) - (b.start || 0));
+  const key = games.length + ":" + (games.length ? games[games.length - 1].id : "");
+  if (_lwp && _lwpKey === key) return _lwp;
+  _lwpKey = key;
+  try { const c = JSON.parse(localStorage.getItem("draftlogger_lwp_v1") || "null"); if (c && c.key === key && c.m) return (_lwp = c.m); } catch (e) {}   // fitting takes a moment, so it's kept per device
+  if (games.length < LWP_MIN_GAMES) return (_lwp = { ready: false, n: games.length });
+  // Held-out check: fit on the oldest 80%, score the newest 20%, per frame.
+  const cut = Math.floor(games.length * 0.8), wTrain = lwpFit(games.slice(0, cut));
+  let llFit = 0, llRough = 0, nF = 0;
+  const cal = Array.from({ length: 10 }, () => [0, 0, 0]);
+  for (const l of games.slice(cut)) {
+    const y = l.winner === "blue" ? 1 : 0, fr = lwpFramesOf(l);
+    for (const f of fr) {
+      const a = Math.min(0.999, Math.max(0.001, lwpP(wTrain, f.x))), b = Math.min(0.999, Math.max(0.001, lwpRough(f.x)));
+      llFit -= (y ? Math.log(a) : Math.log(1 - a)) / fr.length; llRough -= (y ? Math.log(b) : Math.log(1 - b)) / fr.length; 
+      const c = cal[Math.min(9, Math.floor(a * 10))]; c[0] += a / fr.length; c[1] += y / fr.length; c[2] += 1 / fr.length;
+    }
+    nF++;
+  }
+  const w = lwpFit(games);
+  _lwp = { ready: true, w, n: games.length, test: nF, llFit: llFit / nF, llRough: llRough / nF, beats: llFit < llRough,
+           cal: cal.filter(c => c[2] >= 3).map(c => ({ pred: c[0] / c[2], won: c[1] / c[2], n: c[2] })) };
+  try { localStorage.setItem("draftlogger_lwp_v1", JSON.stringify({ key, m: _lwp })); } catch (e) {}
+  return _lwp;
+}
+// Blue's chance for a live frame (the recorder's /live shape).
+function liveBlueProb(frame) {
+  const m = lwpModel();
+  if (!m || !m.ready || !m.beats) return { p: roughBlueProb(frame), fitted: false };
+  const side = s => { const d = s[5] || []; const e = d.filter(x => String(x).toLowerCase() === "elder").length; return [frame.gt || 0, s[0], s[1], s[2], s[3], s[4], d.length - e, e]; };
+  return { p: lwpP(m.w, lwpX(frame.gt || 0, side(frame.blue), side(frame.red))), fitted: true };
+}
+// One recorded game's curve: [minute, blue's chance].
+function lwpCurve(l) {
+  const m = lwpModel(); if (!m || !m.ready) return null;
+  const w = m.beats ? m.w : null;
+  return lwpFramesOf(l).map(f => [f.t / 60, w ? lwpP(w, f.x) : lwpRough(f.x)]);
+}
+function lwpCurveSvg(l) {
+  const c = lwpCurve(l); if (!c || c.length < 5) return "";
+  const W = 320, H = 90, maxT = c[c.length - 1][0];
+  const x = t => 4 + (t - c[0][0]) / Math.max(1, maxT - c[0][0]) * (W - 8), y = p => 4 + (1 - p) * (H - 8);
+  const path = c.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const peakB = Math.max(...c.map(p => p[1])), peakR = 1 - Math.min(...c.map(p => p[1]));
+  const blown = l.winner === "red" ? peakB : peakR, loser = l.winner === "red" ? l.blue : l.red;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+    <rect x="4" y="4" width="${W - 8}" height="${(H - 8) / 2}" fill="var(--blue)" opacity="0.06"/><rect x="4" y="${H / 2}" width="${W - 8}" height="${(H - 8) / 2}" fill="var(--red)" opacity="0.06"/>
+    <line x1="4" y1="${H / 2}" x2="${W - 4}" y2="${H / 2}" stroke="var(--border)" stroke-dasharray="3,3"/>
+    <path d="${path}" fill="none" stroke="var(--text)" stroke-width="1.6"/></svg>
+    <div style="font-size:11px;color:var(--muted);">${blown >= 0.5 ? `${drEsc(loser)} peaked at ${Math.round(blown * 100)}% before losing.` : `The winner led the whole way.`}</div>`;
+}
 // Draft judge: how far the draft moved the Model Lab's call. The player model
 // rates the two lineups before the draft; the champion model rates the same
 // lineups with the draft. The difference is the draft's effect.
@@ -27804,7 +27957,8 @@ function recBarHtml(g, opts) {
   opts = opts || {};
   const f = g && g.frame;
   if (!f) return g ? `<div class="wb"><div class="wb-meta"><span>Win bar: waiting for the recorder's first frame\u2026</span></div></div>` : "";
-  const p = roughBlueProb(f), pct = Math.round(p * 100);
+  if (!_statLines && typeof statLoadAll === "function" && !recBarHtml._loading) { recBarHtml._loading = true; statLoadAll().then(() => recPaint()); }
+  const lp = liveBlueProb(f), p = lp.p, pct = Math.round(p * 100);
   const B = _stEsc(g.blue.code || "Blue"), R = _stEsc(g.red.code || "Red");
   const gt = Math.max(0, f.gt | 0), mm = Math.floor(gt / 60) + ":" + String(gt % 60).padStart(2, "0");
   const gd = f.blue[0] - f.red[0];
@@ -27831,7 +27985,7 @@ function recBarHtml(g, opts) {
   return `<div class="wb" title="Rough formula until enough recorded games exist to fit the real model">
     <div class="wb-bar"><i style="width:${(p * 100).toFixed(1)}%"></i><b></b>
       <span class="l">${B} ${pct}%</span><span class="r">${100 - pct}% ${R}</span></div>
-    <div class="wb-meta"><span>${mm}${paused} \u00B7 ${lead}</span><span>${obj}</span></div>
+    <div class="wb-meta"><span>${mm}${paused} \u00B7 ${lead}</span><span>${obj} \u00B7 <span title="${lp.fitted ? "Win chance fitted on the recorder's games (it beat the rough formula on games it wasn't fitted on)." : "Rough formula: the fitted model takes over once there are " + LWP_MIN_GAMES + " recorded games and it beats this on games it wasn't fitted on."}" style="color:var(--muted);">${lp.fitted ? "fitted" : "rough"}</span></span></div>
     ${lanes}
     ${judgeHtml}
   </div>`;
