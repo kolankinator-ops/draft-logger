@@ -887,6 +887,7 @@ details.mp-old>summary span{font-size:11px}
     <button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;flex:none;" onclick="mhAddOpen()">+ Add a game</button>
   </div>
   <div id="mh-add"></div>
+  <div id="mh-lpl"></div>
   <div id="mh-player"></div>
   <div id="mh-list"></div>
 </div>
@@ -1616,6 +1617,11 @@ details.mp-old>summary span{font-size:11px}
   <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
     What the results say about each team and player, to set beside the eye test when you pick the more skilled side.
     Teams are only shown once they have enough games to mean something.</p>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">📄 Scouting report</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.6;">One team, any league: sides and First Selection, priority picks and bans, each player's pool with your ratings, and how they tend to lose. Opens as a page you can print or save as PDF.</p>
+    <div id="scout-report"></div>
+  </div>
   <div id="scout-content"></div>
 </div>
 
@@ -1641,6 +1647,9 @@ details.mp-old>summary span{font-size:11px}
 
     <h2 id="lab-calib-title">Confidence check</h2>
     <div class="card"><div id="lab-calib"></div></div>
+
+    <h2 id="lab-byleague-title">By league</h2>
+    <div class="card"><div id="lab-byleague"></div></div>
 
     <h2>Original model</h2>
     <div class="card" id="lab-orig"></div>
@@ -1774,6 +1783,11 @@ details.mp-old>summary span{font-size:11px}
     <button class="standings-tab" onclick="setChampRoleFilter('support',this)">Support</button>
   </div>
   <div id="champion-list"></div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">📏 Actual vs expected</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">Each champion's wins against how likely its teams were to win before the draft, so champions that strong teams happen to pick stand apart from ones that actually win more. Switch to pairs for duos like Renekton + Corki.</p>
+    <div id="champexp-results"><div class="empty">Working it out…</div></div>
+  </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">💵 Market check: units per champion</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">Your friend's method: 1 unit on the team with each champion, every game that has both teams' odds, at the fair price with the bookmaker's margin taken out. Positive units = that champion's teams have beaten the market. The same method runs as a model in the Model Lab ("Market check · champions"), scored against the market alone.</p>
@@ -2770,7 +2784,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b271";
+const BUILD_VERSION = "2026.12.11-b278";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -9144,6 +9158,7 @@ function mhDraftBlock(champs, dim) {
 function renderMatchHistory() {
   const el = document.getElementById("mh-list");
   if (!el) return;
+  try { renderLplSlots(); lplSchedFetch(); } catch (e) {}
   const sc = document.getElementById("mh-scope"); if (sc) sc.innerHTML = loadingNoteHtml() + scopeBannerHtml();
   const pe = document.getElementById("mh-patch"); if (pe) pe.innerHTML = patchPickerHtml("renderMatchHistory");
   const sb = document.getElementById("mh-spoiler-btn");
@@ -9325,6 +9340,77 @@ function mhRemovedHtml() {
       <span>${(mine[id] && mine[id].label) || id}<span style="color:var(--muted);"> \u00B7 ${mine[id] ? "removed by you" : "removed automatically"} ${new Date(t[id]).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span></span>
       <button class="btn btn-ghost" style="font-size:11px;padding:3px 9px;flex:none;" onclick="restoreRemovedGame('${id}')">Bring back</button></div>`).join("")}
     <div style="color:var(--muted);font-size:11px;margin-top:6px;">A game you bring back is fetched again from Riot within a minute or two while the site is open.</div></div></details>`;
+}
+// ── LPL series to fill ───────────────────────────────────────────────────────
+// Riot's schedule has every LPL series and its score but not the games, so each
+// finished series shows how many of its games are still missing here, with a
+// button per missing game that opens Add a game with the teams, date and game
+// number filled in. Schedule read at most every 6 hours, kept on this device.
+const LPL_SCHED_KEY = "draftlogger_lpl_sched_v1";
+let _lplBusy = false;
+async function lplSchedFetch() {
+  if (_lplBusy) return;
+  let c = null; try { c = JSON.parse(localStorage.getItem(LPL_SCHED_KEY) || "null"); } catch (e) {}
+  if (c && Date.now() - c.at < 6 * 3600000) return;
+  _lplBusy = true;
+  try {
+    const lg = ((await apiGet("/getLeagues")).data?.leagues || []).find(l => l.slug === "lpl" || /^lpl$/i.test(l.name || ""));
+    if (!lg) return;
+    const since = Date.now() - 150 * 86400000, out = [];
+    let token = null;
+    for (let i = 0; i < 8; i++) {
+      const d = (await apiGet("/getSchedule", token ? { leagueId: lg.id, pageToken: token } : { leagueId: lg.id })).data?.schedule;
+      if (!d) break;
+      let old = false;
+      for (const ev of d.events || []) {
+        const t = Date.parse(ev.startTime || ""); if (t < since) { old = true; continue; }
+        const tm = ev.match?.teams || [];
+        if (ev.type !== "match" || ev.state !== "completed" || tm.length !== 2) continue;
+        const wa = tm[0].result?.gameWins || 0, wb = tm[1].result?.gameWins || 0;
+        if (!wa && !wb) continue;
+        out.push({ id: ev.match.id, at: t, a: tm[0].code || tm[0].name, b: tm[1].code || tm[1].name, wa, wb, block: ev.blockName || "" });
+      }
+      token = d.pages?.older;
+      if (!token || old) break;
+    }
+    localStorage.setItem(LPL_SCHED_KEY, JSON.stringify({ at: Date.now(), matches: out }));
+    if (document.querySelector("#screen-mhistory.active")) renderLplSlots();
+  } catch (e) {}
+  finally { _lplBusy = false; }
+}
+function lplMissingSlots() {
+  let c = null; try { c = JSON.parse(localStorage.getItem(LPL_SCHED_KEY) || "null"); } catch (e) {}
+  if (!c || !c.matches) return [];
+  const games = loadAllGameDataWithPreseason();
+  const out = [];
+  for (const m of c.matches) {
+    const ka = teamKey(m.a), kb = teamKey(m.b), day = localDateStr(new Date(m.at));
+    const near = d => { const x = Math.abs(Date.parse(String(d).slice(0, 10) + "T12:00:00") - Date.parse(day + "T12:00:00")); return x <= 864e5 + 1; };
+    const have = games.filter(e => e.date && near(e.date) && [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~") === [ka, kb].sort().join("~"));
+    const total = m.wa + m.wb;
+    if (have.length >= total) continue;
+    const nums = new Set(have.map(e => Number(e.gameNumber) || 0));
+    const missing = [];
+    for (let n = 1; n <= total && missing.length < total - have.length; n++) if (!nums.has(n)) missing.push(n);
+    out.push({ ...m, day, have: have.length, total, missing });
+  }
+  return out.sort((x, y) => y.at - x.at);
+}
+function renderLplSlots() {
+  const el = document.getElementById("mh-lpl"); if (!el) return;
+  const lgSel = (document.getElementById("mh-league") || {}).value || "";
+  if (lgSel && lgSel !== "all" && !/lpl/i.test(lgSel)) { el.innerHTML = ""; return; }
+  const list = lplMissingSlots().filter(m => FIRST_EDITABLE_SEASON <= Number(m.day.slice(0, 4)));
+  if (!list.length) { el.innerHTML = ""; return; }
+  const hide = !spoilersOn(), q = s => String(s).replace(/\\/g, "").replace(/'/g, "\\'");
+  const n = list.reduce((t, m) => t + m.missing.length, 0);
+  el.innerHTML = `<details style="background:var(--bg);border:1px solid var(--border);border-radius:9px;margin-bottom:10px;padding:8px 11px;">
+    <summary style="cursor:pointer;font-size:12.5px;font-weight:600;">LPL games to fill <span style="color:var(--muted);font-weight:400;">· ${n} game${n === 1 ? "" : "s"} in ${list.length} series, from Riot's schedule</span></summary>
+    <div style="font-size:11px;color:var(--muted);margin:6px 0;">Riot lists LPL series and scores but not the games. Each button opens Add a game for that game number; the sides may need swapping.</div>
+    ${list.slice(0, 60).map(m => `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--border);font-size:12.5px;flex-wrap:wrap;">
+      <span style="color:var(--muted);font-size:11px;min-width:58px;">${schedDayLabel(m.day, localDateStr())}</span>
+      <span style="flex:1;min-width:120px;"><b>${drEsc(m.a)}</b> vs <b>${drEsc(m.b)}</b> <span style="color:var(--muted);">${hide ? `${m.total} games` : `${m.wa}–${m.wb}`} · ${m.have} of ${m.total} here</span></span>
+      ${m.missing.map(g => `<button class="mh-vbtn" onclick="mhAddToSeries('${q(m.a)}','${q(m.b)}','${m.day}','LPL',${g})">+ G${g}</button>`).join("")}</div>`).join("")}</details>`;
 }
 // ── Add a game by hand ───────────────────────────────────────────────────────
 // For LPL (Riot has the matchups but not the games) and any game the feed
@@ -10340,7 +10426,13 @@ function mhWinCurveHtml(e) {
 }
 function mhRatePanelHtml(e) {
   const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e), rc = mhResultCheckHtml(e), wc = mhWinCurveHtml(e);
-  return (rc ? rc + `<div style="height:10px;"></div>` : "") + (wc ? wc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
+  let bets = "";
+  try {
+    const mine = e.bet && e.bet.on ? `<div style="font-size:11px;color:var(--muted);">Your bet: <b style="color:var(--text);">${drEsc(e.bet.on === "blue" ? e.blueTeam : e.redTeam)}</b> at ${Number(e.bet.odds).toFixed(2)}, stake ${Number(e.bet.stake).toFixed(2)}</div>` : "";
+    const bot = botBetNoteHtml(e);
+    if (bot) bets = mine + bot;     // only when the bot bet this game
+  } catch (err) {}
+  return (rc ? rc + `<div style="height:10px;"></div>` : "") + (bets ? bets + `<div style="height:10px;"></div>` : "") + (wc ? wc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
     (fs ? fs + `<div style="height:10px;"></div>` : "") +
     (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") +
     (mhPickTypeHtml(e) ? mhPickTypeHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
@@ -12872,11 +12964,18 @@ function renderTeamDrafts() {
   const esc = s => String(s).replace(/'/g, "\\'").replace(/"/g, "&quot;");
   el.innerHTML = `<div class="td-head"><span></span><span>Your rating</span><span>Model</span></div>` + list.map((r, i) => {
     const sub = view === "coaches"
-      ? [...r.teams].join(", ")
+      ? (() => {
+          // Draft-won rate: your reads (which side you favoured) and the judge (a 2+ point edge either way).
+          const yW = r.mine.filter(v => v > 0).length, yN = r.mine.filter(v => v !== 0).length;
+          const jW = r.model.filter(v => v >= DR_JUDGE_MIN * 100).length, jN = r.model.filter(v => Math.abs(v) >= DR_JUDGE_MIN * 100).length;
+          const pc = (w, n) => n ? `${w} of ${n} (${Math.round(w / n * 100)}%)` : "\u2014";
+          const thin = Math.max(yN, jN) < 15 ? ` \u00B7 <span style="color:var(--yellow);">small sample</span>` : "";
+          return `${[...r.teams].join(", ")} \u00B7 won the draft: you ${pc(yW, yN)}, judge ${pc(jW, jN)}${thin}`;
+        })()
       : (() => { const c = coachFor(r.team, r.last); return `<a onclick="editCoach('${esc(r.team)}','${esc(r.label)}')" style="cursor:pointer;color:${c ? "var(--muted)" : "var(--blue)"};">${c ? "Coach: " + c + " \u270E" : "+ add coach"}</a>`; })();
     return `<div class="td-row">
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
-        <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div>
+        <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:${view === "coaches" ? "normal;color:var(--muted)" : "nowrap"};">${sub}</div>
         ${(() => { if (view === "coaches") return ""; const ts = champTypeSplits(); const sp = ts && ts.teams.get(resolveTeam(r.team) || r.team);
           const h = typeSplitHtml(sp, 4, { tank: "tank-heavy", bruiser: "bruiser-heavy", carry: "carry-heavy", engage: "engage support", enchanter: "enchanter" });
           return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Tank-heavy: 2 or more tanks in the five; engage support / enchanter: which kind of support the draft had; bruiser-heavy: 2 or more fighters; carry-heavy: 3 or more mages, assassins or marksmen. A draft can count in more than one. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
@@ -19048,6 +19147,64 @@ function drLabFor(L, e) {
   return { pre: o(g.pre), post: o(g.post) };
 }
 
+// ── Game 1 draft and the series (from tak) ───────────────────────────────────
+// How often the side that won the Game 1 draft (your read, and the draft judge)
+// went on to win the series, next to how often simply winning Game 1 did.
+// Split at 2025, when fearless draft came in, since tak's point is that it
+// matters less now.
+function drSeriesWinners() {
+  const by = new Map();
+  for (const e of loadAllGameData()) {
+    if (e.isStandaloneBet || (e.actualWinner !== "blue" && e.actualWinner !== "red") || !e.date) continue;
+    const k = String(e.date).slice(0, 10) + "|" + [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
+    (by.get(k) || by.set(k, []).get(k)).push(e);
+  }
+  const out = new Map();   // series key -> { winner team key, games, g1 }
+  for (const [k, gs] of by) {
+    if (gs.length < 2) continue;                       // Bo1s say nothing about a series
+    const w = {}; for (const e of gs) { const t = teamKey(e.actualWinner === "blue" ? e.blueTeam : e.redTeam); w[t] = (w[t] || 0) + 1; }
+    const [a, b] = Object.entries(w).sort((x, y) => y[1] - x[1]);
+    if (b && a[1] === b[1]) continue;                  // incomplete
+    const g1 = gs.find(e => (Number(e.gameNumber) || 0) === 1); if (!g1) continue;
+    out.set(k, { winner: a[0], n: gs.length, g1 });
+  }
+  return out;
+}
+function drGame1Html(rows) {
+  const S = drSeriesWinners(); if (!S.size) return "";
+  const era = e => String(e.date).slice(0, 4) >= "2025" ? "fearless" : "before";
+  const acc = () => ({ you: [0, 0], judge: [0, 0], g1: [0, 0] });
+  const T = { before: acc(), fearless: acc() };
+  const readOf = new Map(rows.filter(r => r.side).map(r => [r.e.id, r.side]));
+  const edges = window.labApi && labApi.ready() && labApi.draftEdges ? new Map((labApi.draftEdges() || []).map(g => [g.id, g])) : new Map();
+  for (const { winner, g1 } of S.values()) {
+    const t = T[era(g1)], key = s => teamKey(s === "blue" ? g1.blueTeam : g1.redTeam);
+    t.g1[1]++; if (key(g1.actualWinner) === winner) t.g1[0]++;
+    const y = readOf.get(g1.id); if (y) { t.you[1]++; if (key(y) === winner) t.you[0]++; }
+    const j = edges.get(g1.id);
+    if (j && Math.abs(j.edge) >= DR_JUDGE_MIN) { const sd = j.edge > 0 ? "blue" : "red"; const jt = teamKey(sd === "blue" ? j.blue : j.red);
+      t.judge[1]++; if (jt === winner) t.judge[0]++; }
+  }
+  const pc = ([w, n]) => n ? `<b>${Math.round(w / n * 100)}%</b> <span style="color:var(--muted);font-size:11px;">${w}/${n}</span>` : "—";
+  const line = (label, k) => `<div class="dr-row"><span>${label}</span><span>${pc(T.before[k])}</span><span>${pc(T.fearless[k])}</span></div>`;
+  return `<div class="dr-row dr-headrow"><span></span><span>Before 2025</span><span>Fearless (2025 on)</span></div>
+    ${line("Won Game 1 itself", "g1")}${line("Won the Game 1 draft (your read)", "you")}${line("Won the Game 1 draft (judge)", "judge")}
+    <div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:6px;">Share of finished Bo3s and Bo5s won by that side. The judge counts a draft won at a 2-point edge. "Won Game 1 itself" is the bar (even with coin-flip games, the Game 1 winner takes a Bo3 75% of the time), so a draft edge that holds less often than that is fading over the series.</div>`;
+}
+// ── Draft edge vs how close it was (from LS) ─────────────────────────────────
+// Using your closeness marks: when your draft read favoured the team that
+// lost, were those games closer than when the read and the result agreed?
+function drClosenessHtml(rows) {
+  const st = loadCloseness();
+  const R = rows.filter(r => r.side).map(r => ({ r, c: closenessOf(r.e, st) })).filter(x => x.c && x.c.v);
+  if (R.length < 10) return "";
+  const grp = f => { const x = R.filter(f); return { n: x.length, avg: x.length ? x.reduce((t, y) => t + y.c.v, 0) / x.length : null, close: x.filter(y => y.c.v >= 4).length, stomp: x.filter(y => y.c.v === 1).length }; };
+  const agree = grp(x => x.r.hit), lost = grp(x => !x.r.hit), dog = grp(x => !x.r.hit && x.r.pSide != null && x.r.pSide < 0.5);
+  const row = (label, g) => `<div class="dr-row"><span>${label}</span><span>${g.n}</span><span>${g.avg != null ? g.avg.toFixed(2) : "—"}</span><span>${g.n ? `${Math.round(g.close / g.n * 100)}% close · ${Math.round(g.stomp / g.n * 100)}% stomps` : "—"}</span></div>`;
+  return `<div class="dr-row dr-headrow"><span></span><span>Games</span><span>Closeness</span><span>Close or squeaker</span></div>
+    ${row("Your read and the result agreed", agree)}${row("Your read favoured the loser", lost)}${row("…and the loser was the weaker team", dog)}
+    <div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:6px;">Closeness from your marks: 1 Stomp, 2 Comfortable, 3 Competitive, 4 Close, 5 Squeaker. "Weaker team" = under 50% before the draft by the Model Lab. LS's point holds if the bottom rows are closer than the top one.</div>`;
+}
 function drDisagreeHtml(rows) {
   const pc = (w, n) => n ? `${Math.round(w / n * 100)}%` : "–";
   const cell = (w, n) => `<td style="text-align:right;">${n ? `${pc(w, n)} <span style="color:var(--muted);font-size:10.5px;">${w}/${n}</span>` : "–"}</td>`;
@@ -19377,6 +19534,8 @@ function renderDraftRecord() {
   // model and your read, each as a pick of the winner, and who was right when
   // they split.
   try { const h = drDisagreeHtml(rows); if (h) html += card("When the models disagree", h, "Where the voices split is where the information is: each one's record on the games where it was the odd one out."); } catch (err) {}
+  try { const h = drGame1Html(rows); if (h) html += card("Game 1 draft and the series", h, "tak's question: under fearless, does winning the Game 1 draft still carry a series?"); } catch (err) {}
+  try { const h = drClosenessHtml(rows); if (h) html += card("Draft edge and how close it was", h, "LS's point: a draft edge keeps a weaker team close even when it doesn't win."); } catch (err) {}
 
   // 4b · Each source on its own, so live calls and the review backlog can be
   // judged separately.
@@ -20387,9 +20546,197 @@ function scoutPool() {
 }
 let _scoutWorlds = new Set();
 
+// ── Scouting report generator ────────────────────────────────────────────────
+// One team, every game it played in the range, any league: sides and First
+// Selection, priority picks and bans, each player's pool with your ratings, and
+// how it tends to lose. Opens as a printable page (Save as PDF from the print
+// dialog) and copies as plain text.
+const SR_KEY = "draftlogger_scout_report_v1";   // per device: last team and range
+function srGames(k, since) {
+  const cutoff = since === "all" ? "" : since === "year" ? new Date().getFullYear() + "-01-01"
+               : new Date(Date.now() - Number(since) * 86400000).toISOString().slice(0, 10);
+  return getTrainingPool().filter(e => e.date && !e.isStandaloneBet && (e.actualWinner === "blue" || e.actualWinner === "red")
+      && (!cutoff || e.date >= cutoff) && (teamKey(e.blueTeam) === k || teamKey(e.redTeam) === k))
+    .sort((a, b) => (String(a.date) + (a.gameNumber || 0)).localeCompare(String(b.date) + (b.gameNumber || 0)));
+}
+function srTeams(since) {
+  const n = new Map();
+  for (const e of getTrainingPool()) {
+    if (!e.date || e.isStandaloneBet) continue;
+    for (const t of [e.blueTeam, e.redTeam]) { const k = teamKey(t); if (k) n.set(k, (n.get(k) || 0) + 1); }
+  }
+  return [...n.entries()].filter(([k, c]) => c >= 5 && !teamInactive(k)).map(([k]) => k).sort((a, b) => teamDisplay(a, a).localeCompare(teamDisplay(b, b)));
+}
+function scoutReportData(k, since) {
+  const games = srGames(k, since); if (!games.length) return null;
+  const sideOf = e => teamKey(e.blueTeam) === k ? "blue" : "red";
+  const other = s => s === "blue" ? "red" : "blue";
+  const rec = list => [list.filter(e => e.actualWinner === sideOf(e)).length, list.length];
+  const cnt = () => new Map(), bump = (m, key, won) => { const x = m.get(key) || [0, 0]; x[1]++; if (won) x[0]++; m.set(key, x); };
+  const leagues = {}; for (const e of games) { const l = resolveLeague(e.league || "") || e.league || ""; if (l) leagues[l] = (leagues[l] || 0) + 1; }
+  const D = { k, name: teamDisplay(k, k), games: games.length, from: String(games[0].date).slice(0, 10), to: String(games[games.length - 1].date).slice(0, 10),
+    leagues: Object.entries(leagues).sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l} ${n}`), all: rec(games),
+    blue: rec(games.filter(e => sideOf(e) === "blue")), red: rec(games.filter(e => sideOf(e) === "red")),
+    g1: rec(games.filter(e => (Number(e.gameNumber) || 1) === 1)), gN: rec(games.filter(e => (Number(e.gameNumber) || 1) > 1)) };
+  // First Selection: in the games where this team had it, what it took.
+  const fs = { n: 0, firstPick: 0, sideBlue: 0, sideRed: 0, unknown: 0, w: 0 };
+  for (const e of games) {
+    const c = fsChooserOf(e); if (!c || c.side !== sideOf(e)) continue;
+    fs.n++; if (e.actualWinner === sideOf(e)) fs.w++;
+    const o = draftOrderOf(e), took = fsTook(c.side, o && o.f) || (fsChoiceOf(e) === "order" ? "first pick" : fsChoiceOf(e) === "side" ? "side" : null);
+    if (took === "first pick") fs.firstPick++; else if (took === "side") { if (sideOf(e) === "blue") fs.sideBlue++; else fs.sideRed++; } else fs.unknown++;
+  }
+  D.fs = fs;
+  // Picks, first picks and bans.
+  const picks = cnt(), first = cnt(), bans = cnt(), vs = cnt(); let banGames = 0;
+  const lossVs = cnt();
+  for (const e of games) {
+    const s = sideOf(e), won = e.actualWinner === s;
+    for (const c of (e.champions && e.champions[s]) || []) if (c) bump(picks, champDisplay(normChamp(c)), won);
+    for (const c of (e.champions && e.champions[other(s)]) || []) if (c) { bump(vs, champDisplay(normChamp(c)), !won); if (!won) bump(lossVs, champDisplay(normChamp(c)), true); }
+    const o = draftOrderOf(e);
+    if (o) {
+      const mine = s === "blue" ? o.bp : o.rp; if (mine && mine[0]) bump(first, champDisplay(normChamp(mine[0])), won);
+      const b = s === "blue" ? o.bb : o.rb; if (b && b.length) { banGames++; for (const c of b) if (c) bump(bans, champDisplay(normChamp(c)), won); }
+    }
+  }
+  const top = (m, n) => [...m.entries()].sort((a, b) => b[1][1] - a[1][1] || b[1][0] - a[1][0]).slice(0, n).map(([c, [w, t]]) => ({ c, w, t }));
+  D.picks = top(picks, 10); D.first = top(first, 6); D.bans = top(bans, 8); D.banGames = banGames;
+  D.orderGames = games.filter(e => draftOrderOf(e)).length;
+  // Opponents' champions that show up most in this team's losses, against how often they face them at all.
+  const losses = games.filter(e => e.actualWinner !== sideOf(e));
+  D.beatenBy = [...lossVs.entries()].filter(([c]) => (vs.get(c) || [0, 0])[1] >= 4).map(([c, x]) => { const v = vs.get(c); return { c, lostTo: x[1], faced: v[1], wr: (v[1] - v[0]) / v[1] }; })
+    .sort((a, b) => a.wr - b.wr || b.faced - a.faced).slice(0, 6);
+  // Players: the latest five, each with his champions here and your ratings.
+  const last = games[games.length - 1], ls = sideOf(last), ranks = loadReviews();
+  const ROLE = ["Top", "Jungle", "Mid", "Bot", "Support"];
+  D.players = ((last.players && last.players[ls]) || []).map((name, i) => {
+    if (!name) return null;
+    const pool = cnt(); let rs = 0, rn = 0, n = 0;
+    for (const e of games) {
+      const s = sideOf(e), idx = ((e.players && e.players[s]) || []).findIndex(x => x && statKey(x, "") === statKey(name, ""));
+      if (idx < 0) continue; n++;
+      const c = ((e.champions && e.champions[s]) || [])[idx]; if (c) bump(pool, champDisplay(normChamp(c)), e.actualWinner === s);
+      const r = (ranks[e.id] || {})[name]; if (r) { rs += Number(r); rn++; }
+    }
+    return { role: ROLE[i] || "", name, n, pool: top(pool, 6), poolSize: pool.size, rating: rn ? rs / rn : null, rated: rn };
+  }).filter(Boolean);
+  // How they lose.
+  const lose = { n: losses.length, blue: losses.filter(e => sideOf(e) === "blue").length, g1: losses.filter(e => (Number(e.gameNumber) || 1) === 1).length };
+  let ahead = [0, 0], behind = [0, 0], lens = { w: [], l: [] };
+  for (const e of games) {
+    const s = sideOf(e), won = e.actualWinner === s;
+    let lead = null, len = null;
+    const sl = typeof _statLines !== "undefined" && _statLines ? _statLines.get(String(riotGameId(e.id))) : null;
+    if (sl && sl.tl) {
+      // The recorder's own blue side; this team is on it when its code matches, else on red.
+      const g = _fdGoldAt(sl, 900), onBlue = teamKey(sl.blue) === k ? true : teamKey(sl.red) === k ? false : s === "blue";
+      if (g != null) lead = onBlue ? g : -g;
+      len = sl.len / 60;
+    }
+    if (lead == null && e.lane14 && typeof e.lane14.teamGold === "number") lead = s === "blue" ? e.lane14.teamGold : -e.lane14.teamGold;
+    if (lead != null) { if (lead >= 1000) { ahead[1]++; if (won) ahead[0]++; } else if (lead <= -1000) { behind[1]++; if (won) behind[0]++; } }
+    if (len) (won ? lens.w : lens.l).push(len);
+  }
+  const avg = v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  lose.ahead = ahead; lose.behind = behind; lose.lenW = avg(lens.w); lose.lenL = avg(lens.l); lose.lenN = lens.w.length + lens.l.length;
+  // Draft shape in wins and losses (your pick types).
+  const types = { w: {}, l: {} };
+  for (const e of games) { const s = sideOf(e), won = e.actualWinner === s;
+    ((e.champions && e.champions[s]) || []).forEach((c, i) => { if (!c) return; const t = pickType(c, e.id, s, i); if (t) { const m = won ? types.w : types.l; m[t] = (m[t] || 0) + 1; } }); }
+  lose.types = types;
+  const opp = cnt(); for (const e of losses) bump(opp, teamDisplay(teamKey(e.actualWinner === "blue" ? e.blueTeam : e.redTeam), ""), true);
+  lose.opps = top(opp, 4);
+  D.lose = lose;
+  return D;
+}
+function scoutReportText(D) {
+  const r = ([w, n]) => n ? `${w}-${n - w} (${Math.round(w / n * 100)}%)` : "–";
+  const L = [];
+  L.push(`${D.name} scouting report · ${D.games} games, ${D.from} to ${D.to} · ${D.leagues.join(", ")}`);
+  L.push(`Record ${r(D.all)} · blue ${r(D.blue)} · red ${r(D.red)} · game 1s ${r(D.g1)} · later games ${r(D.gN)}`);
+  if (D.fs.n) L.push(`First Selection (${D.fs.n} games): took first pick ${D.fs.firstPick}, took blue side ${D.fs.sideBlue}, took red side ${D.fs.sideRed}${D.fs.unknown ? `, not recorded ${D.fs.unknown}` : ""}; won ${D.fs.w}.`);
+  L.push(`Most picked: ${D.picks.map(x => `${x.c} ${x.w}-${x.t - x.w}`).join(", ")}`);
+  if (D.first.length) L.push(`Their first pick (${D.orderGames} games with pick order): ${D.first.map(x => `${x.c} ${x.t}`).join(", ")}`);
+  if (D.bans.length) L.push(`Bans (${D.banGames} games): ${D.bans.map(x => `${x.c} ${x.t}`).join(", ")}`);
+  L.push("Players:");
+  for (const p of D.players) L.push(`  ${p.role} ${p.name} (${p.n} games, ${p.poolSize} champions${p.rating != null ? `, my rating ${p.rating.toFixed(1)}/10 over ${p.rated}` : ""}): ${p.pool.map(x => `${x.c} ${x.w}-${x.t - x.w}`).join(", ")}`);
+  const lo = D.lose;
+  L.push(`Losses (${lo.n}): ${lo.blue} on blue, ${lo.n - lo.blue} on red; ${lo.g1} in game 1s.${lo.ahead[1] ? ` 1k+ up at 15: won ${r(lo.ahead)}.` : ""}${lo.behind[1] ? ` 1k+ down at 15: won ${r(lo.behind)}.` : ""}${lo.lenL ? ` Average length ${lo.lenW ? lo.lenW.toFixed(1) + "m in wins, " : ""}${lo.lenL.toFixed(1)}m in losses.` : ""}`);
+  if (D.beatenBy.length) L.push(`Worst record against: ${D.beatenBy.map(x => `${x.c} (${x.faced - x.lostTo}-${x.lostTo})`).join(", ")}`);
+  if (lo.opps.length) L.push(`Lost most to: ${lo.opps.map(x => `${x.c} ${x.t}`).join(", ")}`);
+  L.push("Ratings are my own 1–10 eye-test ranks from games I rated; everything else is from game data.");
+  return L.join("\n");
+}
+function scoutReportHtml(D) {
+  const esc = drEsc, r = ([w, n]) => n ? `${w}-${n - w} <span class="m">${Math.round(w / n * 100)}%</span>` : "–";
+  const chips = list => list.map(x => `<span class="ch">${esc(x.c)} <b>${x.w}-${x.t - x.w}</b></span>`).join(" ");
+  const lo = D.lose;
+  const tlabel = { tank: "tank", engage: "engage sup", enchanter: "enchanter", bruiser: "bruiser", carry: "carry" };
+  const typeRow = m => Object.entries(tlabel).filter(([t]) => m[t]).map(([t, l]) => `${l} ${m[t]}`).join(" · ") || "–";
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(D.name)} scouting report</title><style>
+    body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#111;max-width:760px;margin:24px auto;padding:0 18px;font-size:13px;line-height:1.5}
+    h1{font-size:22px;margin:0}h2{font-size:14px;margin:18px 0 6px;border-bottom:1px solid #ddd;padding-bottom:3px;text-transform:uppercase;letter-spacing:.5px}
+    .m{color:#666}.ch{display:inline-block;border:1px solid #ccc;border-radius:10px;padding:1px 7px;margin:2px 2px 2px 0;font-size:12px}
+    table{width:100%;border-collapse:collapse}td,th{padding:4px 6px;border-top:1px solid #eee;text-align:left;vertical-align:top}th{font-size:11px;color:#666;font-weight:600}
+    .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.k{border:1px solid #e3e3e3;border-radius:6px;padding:6px 8px}.k div{font-size:11px;color:#666}
+    .foot{margin-top:18px;font-size:11px;color:#666}@media print{body{margin:0}button{display:none}}</style></head><body>
+    <button onclick="window.print()" style="float:right">Print / Save as PDF</button>
+    <h1>${esc(D.name)}</h1><div class="m">Scouting report · ${D.games} games, ${D.from} to ${D.to} · ${esc(D.leagues.join(", "))}</div>
+    <h2>Record and sides</h2>
+    <div class="grid"><div class="k"><div>Overall</div>${r(D.all)}</div><div class="k"><div>Blue side</div>${r(D.blue)}</div><div class="k"><div>Red side</div>${r(D.red)}</div><div class="k"><div>Game 1s / later</div>${r(D.g1)} / ${r(D.gN)}</div></div>
+    ${D.fs.n ? `<p>With First Selection (${D.fs.n} games, won ${D.fs.w}): took first pick <b>${D.fs.firstPick}</b>, took blue side <b>${D.fs.sideBlue}</b>, took red side <b>${D.fs.sideRed}</b>${D.fs.unknown ? `, not recorded ${D.fs.unknown}` : ""}.</p>` : `<p class="m">No First Selection choices recorded for this team.</p>`}
+    <h2>Priority picks and bans</h2>
+    <p><b>Most picked</b> (wins-losses): ${chips(D.picks)}</p>
+    ${D.first.length ? `<p><b>Their first pick</b> (${D.orderGames} games with pick order): ${D.first.map(x => `<span class="ch">${esc(x.c)} <b>${x.t}</b></span>`).join(" ")}</p>` : ""}
+    ${D.bans.length ? `<p><b>Bans</b> (${D.banGames} games): ${D.bans.map(x => `<span class="ch">${esc(x.c)} <b>${x.t}</b></span>`).join(" ")}</p>` : `<p class="m">No bans recorded for this team's games.</p>`}
+    <h2>Players</h2>
+    <table><tr><th>Role</th><th>Player</th><th>Games</th><th>My rating</th><th>Champion pool (wins-losses)</th></tr>
+      ${D.players.map(p => `<tr><td>${p.role}</td><td><b>${esc(p.name)}</b></td><td>${p.n}<div class="m">${p.poolSize} champs</div></td><td>${p.rating != null ? `${p.rating.toFixed(1)}/10<div class="m">${p.rated} rated</div>` : "–"}</td><td>${chips(p.pool)}</td></tr>`).join("")}</table>
+    <h2>How they lose</h2>
+    <p>${lo.n} losses: ${lo.blue} on blue, ${lo.n - lo.blue} on red; ${lo.g1} in game 1s.
+      ${lo.ahead[1] ? `When 1k+ gold up at 15 they won ${r(lo.ahead)}; ` : ""}${lo.behind[1] ? `when 1k+ down at 15 they won ${r(lo.behind)}.` : ""}
+      ${lo.lenL ? `Average length: ${lo.lenW ? lo.lenW.toFixed(1) + " min in wins, " : ""}${lo.lenL.toFixed(1)} min in losses (${lo.lenN} recorded games).` : ""}</p>
+    ${Object.keys(lo.types.w).length || Object.keys(lo.types.l).length ? `<p><b>Their picks by type</b>: in wins ${typeRow(lo.types.w)}; in losses ${typeRow(lo.types.l)}.</p>` : ""}
+    ${D.beatenBy.length ? `<p><b>Worst record against</b> (faced 4+ times): ${D.beatenBy.map(x => `<span class="ch">${esc(x.c)} <b>${x.faced - x.lostTo}-${x.lostTo}</b></span>`).join(" ")}</p>` : ""}
+    ${lo.opps.length ? `<p><b>Lost most to</b>: ${lo.opps.map(x => `${esc(x.c)} ${x.t}`).join(", ")}</p>` : ""}
+    <div class="foot">Ratings are my own 1–10 eye-test ranks from games I rated; everything else comes from game data. Pick order, bans and First Selection only cover the games where they were recorded. Made ${new Date().toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}.</div>
+    </body></html>`;
+}
+function renderScoutReportCtl() {
+  const el = document.getElementById("scout-report"); if (!el) return;
+  let st = {}; try { st = JSON.parse(localStorage.getItem(SR_KEY) || "{}"); } catch (e) {}
+  const since = st.since || "365";
+  const teams = srTeams(since);
+  el.innerHTML = `<div style="display:grid;grid-template-columns:1fr auto;gap:6px;">
+      <input list="sr-teams" id="sr-team" placeholder="Team…" value="${drEsc(st.team ? teamDisplay(st.team, st.team) : "")}" style="font-size:13px;">
+      <select id="sr-since" style="font-size:12px;"><option value="365"${since === "365" ? " selected" : ""}>Last 12 months</option><option value="year"${since === "year" ? " selected" : ""}>This year</option><option value="120"${since === "120" ? " selected" : ""}>Last 120 days</option><option value="all"${since === "all" ? " selected" : ""}>All stored</option></select></div>
+    <datalist id="sr-teams">${teams.map(k => `<option value="${drEsc(teamDisplay(k, k))}">`).join("")}</datalist>
+    <div style="display:flex;gap:6px;margin-top:8px;"><button class="btn btn-primary" style="flex:1;font-size:12px;" onclick="scoutReportGo('open')">Open report</button>
+      <button class="btn btn-ghost" style="flex:1;font-size:12px;" onclick="scoutReportGo('copy', this)">Copy as text</button></div>
+    <div id="sr-msg" style="font-size:11.5px;color:var(--muted);margin-top:6px;"></div>`;
+}
+function scoutReportGo(how, btn) {
+  const raw = (document.getElementById("sr-team") || {}).value || "", since = (document.getElementById("sr-since") || {}).value || "365";
+  const msg = document.getElementById("sr-msg");
+  const k = teamKey(raw) || srTeams(since).find(t => teamDisplay(t, t).toLowerCase() === raw.trim().toLowerCase());
+  const D = k ? scoutReportData(k, since) : null;
+  if (!D) { if (msg) msg.textContent = raw ? `No games for "${raw}" in this range.` : "Pick a team first."; return; }
+  try { localStorage.setItem(SR_KEY, JSON.stringify({ team: k, since })); } catch (e) {}
+  if (how === "copy") {
+    const t = scoutReportText(D);
+    navigator.clipboard.writeText(t).then(() => { if (btn) { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy as text", 1500); } }).catch(() => prompt("Copy this:", t));
+  } else {
+    const w = window.open("", "_blank");
+    if (!w) { if (msg) msg.textContent = "The browser blocked the new tab: allow pop-ups for this site, or use Copy as text."; return; }
+    w.document.open(); w.document.write(scoutReportHtml(D)); w.document.close();
+  }
+  if (msg) msg.textContent = `${D.name}: ${D.games} games, ${D.from} to ${D.to}.`;
+}
 function renderScouting() {
   const el = document.getElementById("scout-content");
   if (!el) return;
+  try { if (!document.getElementById("sr-team")) renderScoutReportCtl(); } catch (e) {}
   const sel = document.getElementById("scout-league");
   _scoutWorlds = worldsTeams();
   fetchWorldsField().then(changed => {
@@ -26246,6 +26593,68 @@ function entryOdds(e) {
   return { blueOdds, redOdds };
 }
 
+// ── Champions: actual vs expected (from Mari) ────────────────────────────────
+// Each champion's wins against how likely its teams were to win before the
+// draft (the Model Lab's player model), so a champion that good teams happen
+// to pick doesn't look strong for it. The same for pairs on one team.
+const CE_KEY = "draftlogger_champ_expected_v1";   // per device: filters
+function ceRows(year) {
+  const L = drLabLookup(); if (!L) return null;
+  const one = new Map(), two = new Map();
+  let n = 0;
+  for (const e of loadAllGameData()) {
+    if (e.isStandaloneBet || (e.actualWinner !== "blue" && e.actualWinner !== "red")) continue;
+    if (year !== "all" && !String(e.date || "").startsWith(year)) continue;
+    const lab = drLabFor(L, e); if (!lab || lab.pre == null) continue;
+    n++;
+    for (const side of ["blue", "red"]) {
+      const cs = ((e.champions && e.champions[side]) || []).filter(Boolean).map(normChamp);
+      if (cs.length !== 5) continue;
+      const won = e.actualWinner === side ? 1 : 0, exp = side === "blue" ? lab.pre : 1 - lab.pre;
+      const add = (m, k) => { const x = m.get(k) || { k, n: 0, w: 0, e: 0, v: 0 }; x.n++; x.w += won; x.e += exp; x.v += exp * (1 - exp); m.set(k, x); };
+      for (const c of cs) add(one, c);
+      for (let i = 0; i < 5; i++) for (let j = i + 1; j < 5; j++) add(two, [cs[i], cs[j]].sort().join(" + "));
+    }
+  }
+  const fin = x => ({ ...x, d: (x.w - x.e) / x.n, z: x.v > 0 ? (x.w - x.e) / Math.sqrt(x.v) : 0 });
+  return { n, one: [...one.values()].map(fin), two: [...two.values()].map(fin) };
+}
+function renderChampExpected() {
+  const el = document.getElementById("champexp-results"); if (!el) return;
+  if (!window.labApi || !labApi.ready()) {
+    el.innerHTML = `<div class="empty">Waiting for the Model Lab to finish training…</div>`;
+    try { labApi.start(); } catch (e) {}
+    setTimeout(() => { if (document.querySelector("#screen-champions.active")) renderChampExpected(); }, 4000);
+    return;
+  }
+  let st = {}; try { st = JSON.parse(localStorage.getItem(CE_KEY) || "{}"); } catch (e) {}
+  const years = [...new Set(loadAllGameData().map(e => String(e.date || "").slice(0, 4)).filter(Boolean))].sort().reverse();
+  const year = st.year && (st.year === "all" || years.includes(st.year)) ? st.year : (years[0] || "all");
+  const view = st.view === "pairs" ? "pairs" : "one", sort = st.sort || "over";
+  const R = ceRows(year);
+  if (!R) { el.innerHTML = `<div class="empty">The Model Lab's predictions aren't available yet.</div>`; return; }
+  const minN = view === "pairs" ? 15 : 20;
+  const list = (view === "pairs" ? R.two : R.one).filter(x => x.n >= minN)
+    .sort((a, b) => sort === "under" ? a.d - b.d : sort === "n" ? b.n - a.n : b.d - a.d);
+  const conf = x => Math.abs(x.z) >= 2.5 ? "●●●" : Math.abs(x.z) >= 2 ? "●●○" : Math.abs(x.z) >= 1.5 ? "●○○" : "○○○";
+  const name = k => k.split(" + ").map(c => drEsc(champDisplay(c))).join(" + ");
+  const ctl = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+    <select onchange="ceSet('view', this.value)" style="font-size:12px;padding:5px 8px;"><option value="one"${view === "one" ? " selected" : ""}>Champions</option><option value="pairs"${view === "pairs" ? " selected" : ""}>Pairs on one team</option></select>
+    <select onchange="ceSet('year', this.value)" style="font-size:12px;padding:5px 8px;">${["all", ...years].map(y => `<option value="${y}"${y === year ? " selected" : ""}>${y === "all" ? "Every year" : y}</option>`).join("")}</select>
+    <select onchange="ceSet('sort', this.value)" style="font-size:12px;padding:5px 8px;"><option value="over"${sort === "over" ? " selected" : ""}>Most above expected</option><option value="under"${sort === "under" ? " selected" : ""}>Most below</option><option value="n"${sort === "n" ? " selected" : ""}>Most games</option></select></div>`;
+  el.innerHTML = ctl + (list.length ? `<div style="overflow-x:auto;"><table style="width:100%;font-size:12px;border-collapse:collapse;">
+      <tr style="color:var(--muted);text-align:right;"><th style="text-align:left;">${view === "pairs" ? "Pair" : "Champion"}</th><th>Record</th><th>Won</th><th>Expected</th><th>Diff</th><th title="How unlikely the gap is to be luck: ●●● very unlikely, ○○○ could easily be luck">Sure</th></tr>
+      ${list.slice(0, 50).map(x => `<tr style="text-align:right;border-top:1px solid var(--border);"><td style="text-align:left;">${name(x.k)}</td><td>${x.w}–${x.n - x.w}</td>
+        <td>${Math.round(x.w / x.n * 100)}%</td><td>${Math.round(x.e / x.n * 100)}%</td>
+        <td style="color:${x.d >= 0 ? "var(--green)" : "#ff4d5e"};font-weight:600;">${Math.round(x.d * 100) === 0 ? "0" : (x.d > 0 ? "+" : "\u2212") + Math.abs(Math.round(x.d * 100))}</td><td style="letter-spacing:-1px;">${conf(x)}</td></tr>`).join("")}</table></div>`
+      : `<div class="empty">Nothing with ${minN}+ games here yet.</div>`)
+    + `<div style="font-size:11px;color:var(--muted);margin-top:8px;line-height:1.5;">${R.n.toLocaleString()} games with the Model Lab's pre-draft chance. Expected = how often those teams would have won before the draft, from the players alone; Diff is the gap in points. With this many champions${view === "pairs" ? " and pairs" : ""}, some will look sure by luck alone.</div>`;
+}
+function ceSet(k, v) {
+  let st = {}; try { st = JSON.parse(localStorage.getItem(CE_KEY) || "{}"); } catch (e) {}
+  st[k] = v; try { localStorage.setItem(CE_KEY, JSON.stringify(st)); } catch (e) {}
+  renderChampExpected();
+}
 // ── Market check (your friend's method) ──────────────────────────────────────
 // For every champion: 1 unit on whichever team played it, every game that has
 // both teams' odds, at the fair price (the bookmaker's margin taken out). The
@@ -26940,7 +27349,7 @@ function renderBets() {
           <span style="color:var(--muted);">@ ${bet.odds.toFixed(2)}</span>
           <span>Stake: <b>${bet.stake.toFixed(2)}</b></span>
           ${profit!==null?`<span style="color:${profit>=0?"var(--green)":"#ff4d5e"};">${fmtProfit(profit,bet.stake)}</span>`:""}
-        </div>
+        </div>${botBetNoteHtml(e)}
       </div>`;
   }).join("");
 }
@@ -27610,6 +28019,20 @@ async function botCall(path, body) {
   if (!r.ok || !j.ok) throw new Error(j.error || "HTTP " + r.status);
   return j;
 }
+// Where you and the bot bet the same game: each side shows the other's bet.
+function botBetFor(e) {
+  if (typeof _bot === "undefined" || !_bot || !Array.isArray(_bot.bets)) return null;
+  const g = riotGameId(e && e.id); if (!g) return null;
+  return _bot.bets.find(b => String(b.game_id) === String(g) && b.status === "filled") || null;
+}
+function botBetNoteHtml(e) {
+  const b = botBetFor(e); if (!b) return "";
+  const usd = v => (v < 0 ? "\u2212$" : "$") + Math.abs(Number(v) || 0).toFixed(2);
+  const pl = b.result ? Number(b.payout || 0) - Number(b.cost || 0) : null;
+  const botSide = String(b.team || "").toUpperCase() === String(b.blue_code || "").toUpperCase() ? "blue" : "red";
+  const yours = e.bet && e.bet.on ? (e.bet.on === botSide ? "same side as you" : "the other side from you") : "";
+  return `<div style="font-size:11px;color:var(--muted);margin-top:3px;">\u{1F916} Bot: backed <b style="color:var(--text);">${drEsc(b.team)}</b> ${b.units ? Number(b.units) + "u " : ""}(${usd(b.cost)} at ${(Number(b.price) * 100).toFixed(1)}\u00A2)${pl != null ? ` \u00B7 <span style="color:${pl >= 0 ? "var(--green)" : "#ff4d5e"};">${b.result === "won" ? "won" : "lost"} ${usd(pl)}</span>` : " \u00B7 open"}${yours ? ` \u00B7 ${yours}` : ""}</div>`;
+}
 async function botLoad() {
   try {
     _bot = await botCall("/bot"); _botErr = null;
@@ -28048,9 +28471,10 @@ function lwpCurveSvg(l) {
 // lineups with the draft. The difference is the draft's effect.
 function draftJudgeOf(pick) {
   if (!pick || !pick.models || !pick.hasDraft) return null;
-  const pre = pick.models.find(m => m.id === "players"), post = pick.models.find(m => m.id === "champs");
+  const jid = (pick.judge && pick.judge.id) || "champs";
+  const pre = pick.models.find(m => m.id === "players"), post = pick.models.find(m => m.id === jid) || pick.models.find(m => m.id === "champs");
   if (!pre || !post || pre.p == null || post.p == null) return null;
-  return { pre: pre.p, post: post.p, edge: post.p - pre.p };
+  return { pre: pre.p, post: post.p, edge: post.p - pre.p, check: pick.judge && pick.judge.check, info: pick.judge && pick.judge.info, model: post.name };
 }
 function draftJudgeHtml(j, blue, red, compact) {
   if (!j) return "";
@@ -28059,9 +28483,17 @@ function draftJudgeHtml(j, blue, red, compact) {
   const verdict = pts < 2 ? `Even draft` : `<b style="color:${col};">${_stEsc(who)}</b> won the draft <b style="color:${col};">+${pts}%</b>`;
   if (compact) return `<span>${verdict}</span>`;
   const fav = p => p >= 0.5 ? `${_stEsc(blue)} ${Math.round(p * 100)}%` : `${_stEsc(red)} ${Math.round((1 - p) * 100)}%`;
+  // Early season: the champions' numbers rest on few games this season.
+  const early = j.info && j.info.avg < 15
+    ? `<div style="font-size:10.5px;color:var(--yellow);margin-top:3px;">Early in ${j.info.season}: these champions average ${j.info.avg.toFixed(0)} game${Math.round(j.info.avg) === 1 ? "" : "s"} this season (fewest ${j.info.min}), so the verdict leans on older games.</div>` : "";
+  // Self-check: drafts it called since Apr 1, against results.
+  const c = j.check && j.check.all, r = j.check && j.check.recent;
+  const p0 = x => Math.round(x * 100) + "%";
+  const self = c && c.n >= 30
+    ? `<div style="font-size:10.5px;color:var(--muted);margin-top:3px;">Its record: sides it said won the draft won ${p0(c.won)} of ${c.n} games since Apr 1, against ${p0(c.exp)} expected before the draft (it claimed ${p0(c.claim)})${r && r.n >= 20 ? `; last 60 days ${p0(r.won)} vs ${p0(r.exp)}` : ""}.</div>` : "";
   return `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;margin-top:6px;">
     <span>\u2696 ${verdict}</span>
-    <span style="color:var(--muted);">Model Lab: ${fav(j.pre)} before the draft \u2192 ${fav(j.post)} after</span></div>`;
+    <span style="color:var(--muted);">Model Lab: ${fav(j.pre)} before the draft \u2192 ${fav(j.post)} after</span></div>${early}${self}`;
 }
 // The judge for a game the recorder is following: its lineups and champions,
 // as the live feed lists them. Cached per game, since a draft doesn't change.
@@ -36226,6 +36658,7 @@ function show(screen) {
     if (screen === "champions") {
       ensureChampionData().then(() => { try { renderChampions(); } catch(e) {} });
       setTimeout(() => { try { renderMarketCheck(); } catch(e) { logAppError("render", "Market check: " + e.message, "renderMarketCheck"); } }, 150);
+      setTimeout(() => { try { renderChampExpected(); } catch(e) { logAppError("render", "Champions expected: " + e.message, "renderChampExpected"); } }, 250);
       setTimeout(() => { try { maybeRefreshSwingStats(); } catch(e) {} }, 200);
     }
     if (screen === "model")     { try { renderChampWatch(); renderStreakCard(); } catch(e) {} try { runModelReports(); } catch(e) {} }
@@ -36880,6 +37313,7 @@ const LAB = (() => {
         gnum: x.gameNumber || 0, blue_team: r.bt, red_team: r.rt,
         blue: r.bp.map(n => stripTag(n, tags)), red: r.rp.map(n => stripTag(n, tags)),
         blue_won: x.actualWinner === "blue" ? 1 : 0, src: r.src || "unlabelled",
+        patch: (() => { try { return typeof patchForEntry === "function" ? String((patchForEntry(x) || {}).patch || "") : ""; } catch (e) { return ""; } })(),
         // Fair market chance for blue (margin out), when both teams' odds are stored.
         mkt: (() => { try { const o = typeof entryOdds === "function" ? entryOdds(x) : { blueOdds: parseFloat(x.mktBlueOdds), redOdds: parseFloat(x.mktRedOdds) };
           if (!(o.blueOdds > 1) || !(o.redOdds > 1)) return null; const ib = 1 / o.blueOdds, ir = 1 / o.redOdds, q = ib / (ib + ir);
@@ -37632,7 +38066,7 @@ const LAB_EXTRA = ((LAB) => {
   class PlayerChamps {
     constructor(o = {}) {
       this.base = new LAB.PlayerRatings();
-      Object.assign(this, { kc: 0.03, wc: 1.0, fade: 0.999 }, o);
+      Object.assign(this, { kc: 0.03, wc: 1.0, fade: 0.999, pd: 1 }, o);
       this.c = new Map(); this.side = 0;
     }
     cr(c) { return this.c.get(c) || 0; }
@@ -37646,6 +38080,17 @@ const LAB_EXTRA = ((LAB) => {
       const pb = this.base.predict(g);
       this.base.learn(g, pb);
       if (!g.champs) return;
+      // Games per champion per season, for the judge's early-season note.
+      if (!this.cy) this.cy = new Map();
+      const yr = String(g.date || "").slice(0, 4);
+      for (const c of [...g.champs.blue, ...g.champs.red]) { const k = yr + "|" + c; this.cy.set(k, (this.cy.get(k) || 0) + 1); }
+      this.lastYear = yr > (this.lastYear || "") ? yr : this.lastYear;
+      // Recent patches weigh more: each patch seen for the first time shrinks
+      // every champion's rating toward zero by pd (1 = off, the default).
+      if (this.pd < 1 && g.patch) {
+        if (!this.seenPatch) this.seenPatch = new Set();
+        if (!this.seenPatch.has(g.patch)) { if (this.seenPatch.size) for (const [k, v] of this.c) this.c.set(k, v * this.pd); this.seenPatch.add(g.patch); }
+      }
       const err = g.blue_won - p;
       for (const [k, v] of this.c) this.c.set(k, v * this.fade);
       for (const c of g.champs.blue) this.c.set(c, this.cr(c) + this.kc * err);
@@ -37724,6 +38169,8 @@ LAB.VARIANTS.push(
     about: "Learns how much each role (top, jungle, mid, bot, support) swings games." },
   { id: "champs", name: "Player ratings · champions", data: "all", make: () => new LAB_EXTRA.PlayerChamps({ kc: 0.01, wc: 1, fade: 1 }), postDraft: true,
     about: "Adds how each champion has been performing. Only possible once the draft is known." },
+  { id: "champs_recent", name: "Player ratings · champions, recent patches", data: "all", make: () => new LAB_EXTRA.PlayerChamps({ kc: 0.01, wc: 1, fade: 1, pd: 0.7 }), postDraft: true,
+    about: "The champions model, but each new patch shrinks every champion's rating by 30%, so the current patch counts most. The draft judge uses whichever of the two has done better since Apr 1." },
   { id: "market", name: "Market (fair odds)", data: "all", make: () => new LAB_EXTRA.Market(), postDraft: true, market: true,
     about: "The bookmaker's price with the margin taken out. The bar the market-check model has to beat. Scored on games with odds." },
   { id: "mkt_champs", name: "Market check · champions", data: "all", make: () => new LAB_EXTRA.MarketChamps(), postDraft: true, market: true,
@@ -38280,6 +38727,37 @@ LAB.VARIANTS.push(
         <div class="cbar"><div class="fill" style="width:${(b.won * 100).toFixed(1)}%"></div><div class="mark" style="left:calc(${(b.said * 100).toFixed(1)}% - 1px)"></div></div>
         <div style="text-align:right">${pct(b.won)} · ${b.n}</div>`).join("")}
     </div><div class="tiny muted" style="margin-top:10px">Bars ending near their line mean its percentages can be taken at face value. Games since Apr 1.</div>`;
+    try { renderByLeague(r); } catch (e) {}
+  }
+  // How predictable each league is (from Mari): the selected model's record
+  // split by league, games since Apr 1. Accuracy says how often the pick won;
+  // the gap says whether its percentages can be trusted there (positive = it
+  // was more sure than it earned); Brier skill is how far it beats a coin flip.
+  function renderByLeague(r) {
+    const el = $("byleague"); if (!el) return;
+    $("byleague-title").textContent = "By league · " + r.name;
+    if (r.id === "blue") { el.innerHTML = `<div class="empty">Always says 54%, so there's nothing to split.</div>`; return; }
+    const by = new Map();
+    for (const [g, p] of pairsFor(r, UNTUNED_FROM)) {
+      if (p == null) continue;
+      const k = LAB.isIntlGame(g) ? "International" : (g.league || "Other");
+      const x = by.get(k) || { n: 0, right: 0, conf: 0, br: 0, mN: 0, mRight: 0 };
+      x.n++; if ((p > 0.5) === !!g.blue_won) x.right++; x.conf += Math.max(p, 1 - p); x.br += (p - g.blue_won) ** 2;
+      if (g.mkt != null) { x.mN++; if ((g.mkt > 0.5) === !!g.blue_won) x.mRight++; }
+      by.set(k, x);
+    }
+    const rows = [...by.entries()].filter(([, x]) => x.n >= 30).map(([k, x]) => ({ k, ...x, acc: x.right / x.n, gap: (x.conf - x.right) / x.n, skill: 1 - (x.br / x.n) / 0.25 }))
+      .sort((a, b) => b.skill - a.skill);
+    const small = [...by.values()].filter(x => x.n < 30).reduce((t, x) => t + x.n, 0);
+    if (!rows.length) { el.innerHTML = `<div class="empty">No league has 30 games since Apr 1 yet.</div>`; return; }
+    const se = x => Math.sqrt(x.acc * (1 - x.acc) / x.n) * 100;
+    el.innerHTML = `<table class="tbl" style="width:100%;font-size:12px;border-collapse:collapse">
+      <tr class="tiny muted" style="text-align:right"><th style="text-align:left">League</th><th>Games</th><th>Picks right</th><th title="Average confidence minus how often it was right: positive = more sure than it earned">Gap</th><th title="How far its Brier score beats always saying 50%">Skill</th><th>Market right</th></tr>
+      ${rows.map(x => `<tr style="text-align:right;border-top:1px solid var(--border)"><td style="text-align:left">${esc(x.k)}</td><td>${x.n}</td>
+        <td>${pct(x.acc, 1)} <span class="muted">±${se(x).toFixed(0)}</span></td>
+        <td style="color:${Math.abs(x.gap) < 0.03 ? "var(--green)" : Math.abs(x.gap) < 0.06 ? "var(--yellow)" : "var(--red)"}">${x.gap >= 0 ? "+" : "−"}${Math.abs(x.gap * 100).toFixed(1)}</td>
+        <td>${(x.skill * 100).toFixed(0)}%</td><td>${x.mN >= 15 ? `${pct(x.mRight / x.mN)} <span class="muted">${x.mN}</span>` : "–"}</td></tr>`).join("")}</table>
+      <div class="tiny muted" style="margin-top:8px">Games since Apr 1 (the stretch the settings were never tuned on), leagues with 30+.${small ? ` ${small} games from smaller leagues left out.` : ""} A league full of lopsided matchups is easier to call, so read Picks right next to Skill. Gap is the one to watch when betting: green (within 3 points) means its percentages there can be taken at face value. ± is the usual range from sample size alone.</div>`;
   }
 
   function renderRecent() {
@@ -38918,6 +39396,53 @@ LAB.VARIANTS.push(
     const word = w < 12 ? "firm" : w < 22 ? "fair" : "loose";
     return short ? `range ${Math.round(rg.lo * 100)}–${Math.round(rg.hi * 100)}%` : `80% range ${Math.round(rg.lo * 100)}–${Math.round(rg.hi * 100)}% (${word})${why.length ? " · " + why.join(" · ") : ""}`;
   }
+  // The draft judge's champion model: the plain one or the recent-patches one,
+  // whichever has the lower log loss since Apr 1 on the same games.
+  let _jmCache = null;
+  function judgeModel(R) {
+    if (!R) return null;
+    if (_jmCache && _jmCache.run === R) return _jmCache.r;
+    const a = R.results.find(r => r.id === "champs"), b = R.results.find(r => r.id === "champs_recent");
+    let pick = a;
+    if (a && b) {
+      const games = a.games.filter(g => g.date >= UNTUNED_FROM && g.champs && a.preds.get(g.id) != null && b.preds.get(g.id) != null);
+      const ll = r => games.reduce((t, g) => { const p = Math.min(Math.max(r.preds.get(g.id), 1e-6), 1 - 1e-6); return t - Math.log(g.blue_won ? p : 1 - p); }, 0);
+      if (games.length >= 100 && ll(b) < ll(a)) pick = b;
+    }
+    _jmCache = { run: R, r: pick };
+    return pick;
+  }
+  // The judge against results: of the drafts it called (2+ points) since Apr 1,
+  // how often that side won, against what the player model expected before the
+  // draft and what the judge itself claimed after it.
+  let _jcCache = null;
+  function judgeCheck(R) {
+    if (!R) return null;
+    if (_jcCache && _jcCache.run === R) return _jcCache.v;
+    const pre = R.results.find(r => r.id === "players"), post = judgeModel(R);
+    if (!pre || !post) return null;
+    const run = from => {
+      let n = 0, won = 0, exp = 0, claim = 0;
+      for (const g of post.games) {
+        if (g.date < from || !g.champs) continue;
+        const a = pre.preds.get(g.id), b = post.preds.get(g.id); if (a == null || b == null || Math.abs(b - a) < 0.02) continue;
+        const blue = b > a; n++; if ((blue ? 1 : 0) === g.blue_won) won++; exp += blue ? a : 1 - a; claim += blue ? b : 1 - b;
+      }
+      return n ? { n, won: won / n, exp: exp / n, claim: claim / n } : null;
+    };
+    const d60 = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+    const v = { all: run(UNTUNED_FROM), recent: run(d60), model: post.name };
+    _jcCache = { run: R, v };
+    return v;
+  }
+  // How much this season the champions in a draft rest on.
+  function judgeInfo(R, champs) {
+    const m = judgeModel(R); const mod = m && m.model;
+    if (!mod || !mod.cy || !champs) return null;
+    const yr = mod.lastYear, list = [...champs.blue, ...champs.red];
+    const n = list.map(c => mod.cy.get(yr + "|" + c) || 0);
+    return { season: yr, avg: n.reduce((a, b) => a + b, 0) / n.length, min: Math.min(...n) };
+  }
   function gamePick(o) {
     const R = state.run; if (!R) return null;
     const tags = [o.blueTeam, o.redTeam];
@@ -38972,7 +39497,9 @@ LAB.VARIANTS.push(
     for (const r of R.results) { const sc = LAB.score(pairsFor(r, UNTUNED_FROM)); if (isFinite(sc.acc)) acc[r.id] = sc; }
     let range = null;
     try { if (main && main.p != null) { range = probRange(bp, rp, g.blue_team, g.red_team, main.p); if (range) range.note = rangeNote(range); } } catch (e) {}
-    return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc, slump, range,
+    let judge = null;
+    try { const jm = judgeModel(R); judge = { id: jm ? jm.id : "champs", check: judgeCheck(R), info: hasDraft ? judgeInfo(R, g.champs) : null }; } catch (e) {}
+    return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc, slump, range, judge,
       rosters: { blue: bp.map(h => R.all.display.get(h) || h), red: rp.map(h => R.all.display.get(h) || h) },
       fromLive: { blue: five(o.bluePlayers), red: five(o.redPlayers) } };
   }
@@ -38992,7 +39519,7 @@ let _rvCache = null;
     whyNoDraft: id => LAB.noDraftWhy.get(id) || null,
     draftEdges: () => {
       const R = state.run; if (!R) return null;
-      const pre = R.results.find(r => r.id === "players"), post = R.results.find(r => r.id === "champs");
+      const pre = R.results.find(r => r.id === "players"), post = judgeModel(R);
       if (!pre || !post) return null;
       const out = [];
       for (const g of post.games) {
@@ -39007,7 +39534,7 @@ let _rvCache = null;
     // draft). Sides as stored in the app. For the Draft record page.
     gamePreds: () => {
       const R = state.run; if (!R) return null;
-      const pre = R.results.find(r => r.id === "players"), post = R.results.find(r => r.id === "champs");
+      const pre = R.results.find(r => r.id === "players"), post = judgeModel(R);
       if (!pre) return null;
       return pre.games.map(g => ({ id: g.id, date: g.date, gnum: g.gnum || 0, blue: g.blue_team, red: g.red_team,
         pre: pre.preds.get(g.id) ?? null, post: post && g.champs ? (post.preds.get(g.id) ?? null) : null, won: g.blue_won, league: g.league }));
@@ -39067,7 +39594,7 @@ let _rvCache = null;
     // recorder can make the same calls in its Discord cards with nothing open.
     exportSnapshot: () => {
       const R = state.run; if (!R) return null;
-      const pre = R.results.find(r => r.id === "players"), post = R.results.find(r => r.id === "champs");
+      const pre = R.results.find(r => r.id === "players"), post = judgeModel(R);
       if (!pre || !post || !pre.model || !post.model || !post.model.base) return null;
       const r4 = v => Math.round(v * 1e4) / 1e4;
       const obj = m => Object.fromEntries([...m].map(([k, v]) => [k, r4(v)]));
