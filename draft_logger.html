@@ -743,6 +743,13 @@
   .profile-body { display: none; padding: 12px 14px; border-top: 1px solid var(--border); }
   .profile-body.open { display: block; }
   .bar-fill { height: 100%; background: var(--blue); border-radius: 3px; }
+.mp-sec{font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--muted);margin:18px 0 8px;display:flex;gap:8px;align-items:baseline}
+.mp-sec span{font-weight:400;text-transform:none;letter-spacing:0}
+details.mp-sub{border-top:1px solid var(--border);margin-top:12px;padding-top:8px}
+details.mp-sub>summary{cursor:pointer;font-size:12.5px;font-weight:600;margin-bottom:6px}
+details.mp-old{margin-top:18px}
+details.mp-old>summary{cursor:pointer;font-size:12px;color:var(--muted);margin-bottom:10px}
+details.mp-old>summary span{font-size:11px}
 </style>
 </head>
 <body>
@@ -1629,6 +1636,9 @@
       <div class="tiny muted" style="margin-top:10px">Every game is predicted using only earlier games, then learned from. “Since Apr 1” is the stretch the settings were never tuned on. Tap a model to see how honest its confidence is.</div>
     </div>
 
+    <h2>Scorecard</h2>
+    <div class="card"><div id="lab-scorecard"></div></div>
+
     <h2 id="lab-calib-title">Confidence check</h2>
     <div class="card"><div id="lab-calib"></div></div>
 
@@ -1764,145 +1774,10 @@
     <button class="standings-tab" onclick="setChampRoleFilter('support',this)">Support</button>
   </div>
   <div id="champion-list"></div>
-</div>
-
-<!-- TIERS -->
-<div class="screen" id="screen-tiers">
-  <div style="font-size:15px;font-weight:600;margin-bottom:6px;">League tiers</div>
-  <div style="font-size:12px;color:var(--muted);margin-bottom:16px;line-height:1.6;">
-    A league's tier sets its level: your 1–10 ranks only compare the ten players in one game, so each league's ranks are shifted by its level to put every player on one scale. S stays as it is and each tier below takes another 0.6 off (A −0.6, B −1.2, C −1.8, D −2.4); the −/+ moves a league 0.2 at a time. International games aren't shifted: everyone there was ranked against the world.
-  </div>
-
-  <div class="card" style="margin-bottom:16px;">
-    <div class="card-title">🧮 Derive tiers from your data</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Rather than guessing, use two bridges that actually connect leagues:
-      players who have appeared in more than one, and international games between them.
-      A player rated 8 in an ERL and 6 in a major says the major is roughly two points harder.</p>
-    <div id="tier-suggest-results"></div>
-  </div>
-
-  <!-- Tier legend -->
-  <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:16px;" id="tier-legend"></div>
-
-  <!-- League list -->
-  <div id="tier-league-list"></div>
-
-  <!-- Add unrecognised league manually -->
-  <div class="card" style="margin-top:14px;">
-    <div class="card-title">Add a league</div>
-    <div style="display:flex;gap:8px;">
-      <input type="text" id="tier-new-league" placeholder="e.g. LFL2" style="flex:1;">
-      <button class="btn btn-ghost" onclick="addTierLeague()">Add</button>
-    </div>
-  </div>
-</div>
-
-<!-- MODEL -->
-<div class="screen" id="screen-model">
-  <div style="font-size:15px;font-weight:600;margin-bottom:14px;">📊 Model Analysis</div>
-
   <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">⚖️ Factor weights</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Tune how much each factor can influence predictions. Default 1.0. Reduce a factor if it's consistently driving overconfident wrong predictions. Changes apply immediately.</p>
-    <div id="factor-weights-note" style="font-size:11px;line-height:1.6;margin-bottom:10px;"></div>
-    <div id="factor-weights-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;margin-bottom:10px;"></div>
-    <div style="display:flex;gap:8px;margin-top:4px;">
-      <button class="btn btn-ghost" style="font-size:12px;" onclick="resetFactorWeights()">↺ Reset all to 1.0</button>
-    </div>
-  </div>
-
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">Full model breakdown</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">Pick any logged game to see every factor the model considered — including ones that didn't fire — and the exact log-odds contribution of each.</p>
-    <select id="breakdown-game-select" onchange="renderFullBreakdown()" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:13px;margin-bottom:12px;">
-      <option value="">— Select a game —</option>
-    </select>
-    <div id="full-breakdown-output"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">📐 Probability calibration (Platt scaling)</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Fits a curve to your prediction outcomes so the model reports honest probabilities. It still
-      ranks the same game as most confident — it just stops inflating the number.
-      <b>This refits automatically every time you log a game</b>, so the button is only needed to force it.</p>
-    <div id="platt-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
-    <div id="platt-progress" style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.6;"></div>
-    <button class="btn btn-primary" style="width:100%;" onclick="(function(){
-      const r = fitPlattScaling();
-      const el = document.getElementById('platt-status');
-      if (!r.ok) { el.textContent = 'Need ' + (r.need || 12) + ' predictions from the current model to fit — have ' + r.n + '.'; el.style.color='#ff4d5e'; try { renderPlattProgress(); } catch(e) {} return; }
-      try { renderPlattProgress(); } catch(e) {}
-      el.innerHTML = '✓ Fitted on ' + r.n + ' predictions · a=' + r.a + ' b=' + r.b + ' · Rerender the calibration chart by scrolling down.';
-      el.style.color = 'var(--green)';
-      renderModelPage();
-    })()">Fit / Re-fit calibration</button>
-    <button class="btn btn-ghost" style="width:100%;margin-top:6px;font-size:12px;" onclick="(function(){
-      localStorage.removeItem('draftlogger_platt_v1');
-      document.getElementById('platt-status').textContent='Calibration removed — model shows raw probabilities.';
-      renderModelPage();
-    })()">Remove calibration (show raw)</button>
-  </div>
-
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">Calibration — how accurate is the model?</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">When the model says 65%, does the predicted side actually win 65% of the time? Vertical line = expected, bar = actual.</p>
-    <div id="model-calibration"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🧠 Is your judgement reaching the model?</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Your draft read, skill read and execution read do not go into the prediction directly —
-      each is converted into a historical win rate for games you rated the same way. If that
-      lookup has few games behind it, a strong read contributes almost nothing.</p>
-    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runSubjectiveAudit()">Check</button>
-    <div id="subjaudit-results"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🌡 Recent form</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Whether a bad run is the model breaking or ordinary variance. Compares the last
-      20 predictions against everything before them, with the range you would expect
-      from chance alone.</p>
-    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runRecentForm()">Check recent form</button>
-    <div id="recentform-results"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🧭 Your read — where it works and where it doesn't</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Scores the call you made on each game, not the model's. Splits it by the situations
-      where a read tends to go wrong — side, favourite or underdog, league, how sure you were,
-      and how your draft rating compared with your pick.</p>
-    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runReadAudit()">Audit my reads</button>
-    <div id="readaudit-results"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">💰 Edge vs the market</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Accuracy is not the bottom line — beating the price is. A 55% hit rate at 1.90 makes
-      money; 60% at 1.50 loses it. This compares how often your bets won against what the
-      odds implied they should.</p>
-    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runMarketEdge()">Measure edge</button>
-    <div id="mktedge-results"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">📋 Live model track record</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      The real out-of-sample record of the model you actually bet with. Every game you
-      logged stored the prediction the 13-factor model made <i>at the time</i>, before the
-      result was known — so this needs no simulation and cannot leak. This is the number
-      that matters; the backtest below only covers the 5-factor subset.</p>
-    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runLiveModelAudit()">Audit stored predictions</button>
-    <div id="liveaudit-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
-    <div id="liveaudit-results"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🔥 Bet streaks by champion</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Champions where your last several bets all lost — either backing them or
-      against them. Shown alongside how many runs chance alone should produce,
-      so you can tell a signal from ordinary variance.</p>
-    <div id="streak-results"></div>
+    <div class="card-title">💵 Market check: units per champion</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">Your friend's method: 1 unit on the team with each champion, every game that has both teams' odds, at the fair price with the bookmaker's margin taken out. Positive units = that champion's teams have beaten the market. The same method runs as a model in the Model Lab ("Market check · champions"), scored against the market alone.</p>
+    <div id="mkcheck-results"><div class="empty">Working it out…</div></div>
   </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">⚖ Swing champions</div>
@@ -1951,37 +1826,205 @@
       <div id="champ-watch-list"></div>
     </div>
   </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🧾 Data coverage</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Teams from the same league play roughly the same number of games, so anyone well below
-      their league's median is either missing games or stored under a second name.</p>
-    <div id="coverage-results"></div>
+</div>
+
+<!-- TIERS -->
+<div class="screen" id="screen-tiers">
+  <div style="font-size:15px;font-weight:600;margin-bottom:6px;">League tiers</div>
+  <div style="font-size:12px;color:var(--muted);margin-bottom:16px;line-height:1.6;">
+    A league's tier sets its level: your 1–10 ranks only compare the ten players in one game, so each league's ranks are shifted by its level to put every player on one scale. S stays as it is and each tier below takes another 0.6 off (A −0.6, B −1.2, C −1.8, D −2.4); the −/+ moves a league 0.2 at a time. International games aren't shifted: everyone there was ranked against the world.
   </div>
 
+  <div class="card" style="margin-bottom:16px;">
+    <div class="card-title">🧮 Derive tiers from your data</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Rather than guessing, use two bridges that actually connect leagues:
+      players who have appeared in more than one, and international games between them.
+      A player rated 8 in an ERL and 6 in a major says the major is roughly two points harder.</p>
+    <div id="tier-suggest-results"></div>
+  </div>
+
+  <!-- Tier legend -->
+  <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:16px;" id="tier-legend"></div>
+
+  <!-- League list -->
+  <div id="tier-league-list"></div>
+
+  <!-- Add unrecognised league manually -->
+  <div class="card" style="margin-top:14px;">
+    <div class="card-title">Add a league</div>
+    <div style="display:flex;gap:8px;">
+      <input type="text" id="tier-new-league" placeholder="e.g. LFL2" style="flex:1;">
+      <button class="btn btn-ghost" onclick="addTierLeague()">Add</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODEL -->
+<div class="screen" id="screen-model">
+  <div style="font-size:15px;font-weight:600;margin-bottom:4px;">📊 Model Analysis</div>
+  <div style="font-size:11.5px;color:var(--muted);margin-bottom:14px;line-height:1.5;">The original 13-factor model and your reads. The Model Lab has its own page; draft calls are on Draft record.</div>
+  <div class="mp-sec">How the model is doing</div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">Calibration — how accurate is the model?</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">When the model says 65%, does the predicted side actually win 65% of the time? Vertical line = expected, bar = actual.</p>
+    <div id="model-calibration"></div>
+    <details class="mp-sub"><summary>Probability calibration (Platt scaling)</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Fits a curve to your prediction outcomes so the model reports honest probabilities. It still
+      ranks the same game as most confident — it just stops inflating the number.
+      <b>This refits automatically every time you log a game</b>, so the button is only needed to force it.</p>
+    <div id="platt-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
+    <div id="platt-progress" style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.6;"></div>
+    <button class="btn btn-primary" style="width:100%;" onclick="(function(){
+      const r = fitPlattScaling();
+      const el = document.getElementById('platt-status');
+      if (!r.ok) { el.textContent = 'Need ' + (r.need || 12) + ' predictions from the current model to fit — have ' + r.n + '.'; el.style.color='#ff4d5e'; try { renderPlattProgress(); } catch(e) {} return; }
+      try { renderPlattProgress(); } catch(e) {}
+      el.innerHTML = '✓ Fitted on ' + r.n + ' predictions · a=' + r.a + ' b=' + r.b + ' · the chart above is redrawn.';
+      el.style.color = 'var(--green)';
+      renderModelPage();
+    })()">Fit / Re-fit calibration</button>
+    <button class="btn btn-ghost" style="width:100%;margin-top:6px;font-size:12px;" onclick="(function(){
+      localStorage.removeItem('draftlogger_platt_v1');
+      document.getElementById('platt-status').textContent='Calibration removed — model shows raw probabilities.';
+      renderModelPage();
+    })()">Remove calibration (show raw)</button>
+    </details>
+  </div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">📋 Live model track record</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      The real out-of-sample record of the model you actually bet with. Every game you
+      logged stored the prediction the 13-factor model made <i>at the time</i>, before the
+      result was known — so this needs no simulation and cannot leak. This is the number
+      that matters; the backtest (under Older checks) only covers the 5-factor subset.</p>
+    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runLiveModelAudit()">Audit stored predictions</button>
+    <div id="liveaudit-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
+    <div id="liveaudit-results"></div>
+  </div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">🌡 Recent form</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Whether a bad run is the model breaking or ordinary variance. Compares the last
+      20 predictions against everything before them, with the range you would expect
+      from chance alone.</p>
+    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runRecentForm()">Check recent form</button>
+    <div id="recentform-results"></div>
+  </div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">📉 Where it fails</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Splits the same stored predictions by league, and by how much history the model
+      actually had for the teams involved. If the damage is concentrated where training
+      data is thin, the fix is more data — not a different model.</p>
+    <div id="failbd-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
+    <div id="failbd-results"></div>
+    <details class="mp-sub"><summary>High-confidence failures</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Games where you marked High confidence but the other team won — useful for spotting blind spots.</p>
+    <div id="model-failures"></div>
+    </details>
+  </div>
+  <div class="mp-sec">Factors</div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">⚖️ Factor weights</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Tune how much each factor can influence predictions. Default 1.0. Reduce a factor if it's consistently driving overconfident wrong predictions. Changes apply immediately.</p>
+    <div id="factor-weights-note" style="font-size:11px;line-height:1.6;margin-bottom:10px;"></div>
+    <div id="factor-weights-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;margin-bottom:10px;"></div>
+    <div style="display:flex;gap:8px;margin-top:4px;">
+      <button class="btn btn-ghost" style="font-size:12px;" onclick="resetFactorWeights()">↺ Reset all to 1.0</button>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">Full model breakdown</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">Pick any logged game to see every factor the model considered — including ones that didn't fire — and the exact log-odds contribution of each.</p>
+    <select id="breakdown-game-select" onchange="renderFullBreakdown()" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:13px;margin-bottom:12px;">
+      <option value="">— Select a game —</option>
+    </select>
+    <div id="full-breakdown-output"></div>
+  </div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">🧪 Which factors work</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Scores each factor on its own, walk-forward. <b>Direction</b> is how often a factor
+      pointed at the eventual winner — below 50% means it is pointing the wrong way.
+      <b>Drop it</b> re-runs the whole backtest with that factor switched off: a positive
+      number there means the model gets <i>better</i> without it.</p>
+    <div id="factordiag-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
+    <div id="factordiag-results"></div>
+    <details class="mp-sub"><summary>🧭 Which factor is lying</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Each prediction is a sum of five factors. For every game a factor had a real say in, this counts how often
+      the side it pushed toward actually won — walk-forward, on games it had never seen.</p>
+    <div id="factordir-results"><div class="empty">Queued…</div></div>
+    </details>
+    <details class="mp-sub"><summary>Factor accuracy</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">How often each factor you provide actually correlates with the winner across all logged games.</p>
+    <div id="model-factor-accuracy"></div>
+    </details>
+  </div>
+  <div class="mp-sec">Your reads</div>
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">🧭 Your reads</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Scores the call you made on each game, not the model's. Splits it by the situations
+      where a read tends to go wrong — side, favourite or underdog, league, how sure you were,
+      and how your draft rating compared with your pick.</p>
+    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runReadAudit()">Audit my reads</button>
+    <div id="readaudit-results"></div>
+    <details class="mp-sub"><summary>🧠 Is your judgement reaching the model?</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Your draft read, skill read and execution read do not go into the prediction directly —
+      each is converted into a historical win rate for games you rated the same way. If that
+      lookup has few games behind it, a strong read contributes almost nothing.</p>
+    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runSubjectiveAudit()">Check</button>
+    <div id="subjaudit-results"></div>
+    </details>
+    <details class="mp-sub"><summary>🧩 Your dimensions, one by one</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Of the games where you marked a clear edge on a dimension, how often that side won. This is how the model
+      learns which of your judgements to lean on.</p>
+    <div id="dimrec-results"><div class="empty">Queued…</div></div>
+    </details>
+    <details class="mp-sub"><summary>✏️ Your draft read, walk-forward</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      The live prediction comes from your draft read: how often the side you favoured has won at that strength of
+      read, over your earlier ratings. Each game below was predicted from the ratings before it.</p>
+    <div id="draftread-results"><div class="empty">Queued…</div></div>
+    </details>
+    <details class="mp-sub"><summary>🎯 Your two reads, walk-forward</summary>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      The live prediction is fitted on three inputs: your skill read, your draft read at ±2, and the two teams'
+      records before the game — the only things in your data that measured above noise. Every game below was
+      predicted from a fit on the games before it, never on itself.</p>
+    <div id="twoinput-results"><div class="empty">Queued…</div></div>
+    </details>
+  </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">⏱️ Your lane calls vs 14 minutes</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
       Each lane call and each Early game mark, checked against who was actually ahead in gold at 14:00.</p>
     <div id="lanecheck-results"><div class="empty">Queued…</div></div>
   </div>
-
+  <div class="mp-sec">Money</div>
   <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🧩 Your dimensions, one by one</div>
+    <div class="card-title">💰 Edge vs the market</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Of the games where you marked a clear edge on a dimension, how often that side won. This is how the model
-      learns which of your judgements to lean on.</p>
-    <div id="dimrec-results"><div class="empty">Queued…</div></div>
+      Accuracy is not the bottom line — beating the price is. A 55% hit rate at 1.90 makes
+      money; 60% at 1.50 loses it. This compares how often your bets won against what the
+      odds implied they should.</p>
+    <button class="btn btn-primary" style="width:100%;margin-bottom:10px;" onclick="runMarketEdge()">Measure edge</button>
+    <div id="mktedge-results"></div>
   </div>
-
   <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">✏️ Your draft read, walk-forward</div>
+    <div class="card-title">🔥 Bet streaks by champion</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      The live prediction comes from your draft read: how often the side you favoured has won at that strength of
-      read, over your earlier ratings. Each game below was predicted from the ratings before it.</p>
-    <div id="draftread-results"><div class="empty">Queued…</div></div>
+      Champions where your last several bets all lost — either backing them or
+      against them. Shown alongside how many runs chance alone should produce,
+      so you can tell a signal from ordinary variance.</p>
+    <div id="streak-results"></div>
   </div>
-
+  <details class="mp-old"><summary>Older checks <span>(replaced by the Model Lab, Draft record and Match history; kept here, still updating)</span></summary>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">📈 The data model, walk-forward</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
@@ -1990,33 +2033,6 @@
       Scored by fitting on the past and predicting the next block.</p>
     <div id="datamodel-results"><div class="empty">Queued…</div></div>
   </div>
-
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🧭 Which factor is lying</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Each prediction is a sum of five factors. For every game a factor had a real say in, this counts how often
-      the side it pushed toward actually won — walk-forward, on games it had never seen.</p>
-    <div id="factordir-results"><div class="empty">Queued…</div></div>
-  </div>
-
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🎯 Your two reads, walk-forward</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      The live prediction is fitted on three inputs: your skill read, your draft read at ±2, and the two teams'
-      records before the game — the only things in your data that measured above noise. Every game below was
-      predicted from a fit on the games before it, never on itself.</p>
-    <div id="twoinput-results"><div class="empty">Queued…</div></div>
-  </div>
-
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🤝 You vs the model</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Every game you rated blind, with the model's pick for the same game worked out
-      from data available before kickoff and without your rating of it. The model's
-      pick is never shown while you rate — only counted here.</p>
-    <div id="agree-results"><div class="empty">Working it out…</div></div>
-  </div>
-
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">🎭 Draft ratings the model makes itself</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
@@ -2026,15 +2042,18 @@
       leaving the draft input empty.</p>
     <div id="draftemu-results"><div class="empty">Working it out…</div></div>
   </div>
-
   <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">📉 Where it fails</div>
+    <div class="card-title">🤝 You vs the model</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Splits the same stored predictions by league, and by how much history the model
-      actually had for the teams involved. If the damage is concentrated where training
-      data is thin, the fix is more data — not a different model.</p>
-    <div id="failbd-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
-    <div id="failbd-results"></div>
+      Every game you rated blind, with the model's pick for the same game worked out
+      from data available before kickoff and without your rating of it. The model's
+      pick is never shown while you rate — only counted here.</p>
+    <div id="agree-results"><div class="empty">Working it out…</div></div>
+  </div>
+  <div class="card" style="margin-top:14px;">
+    <div class="card-title">Model disagreements</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Games where you went against the model's pick. Track record shows whether your instincts or the model are right.</p>
+    <div id="model-disagreements"></div>
   </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">🔬 Backtest</div>
@@ -2050,35 +2069,11 @@
     <div id="backtest-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
     <div id="backtest-results"></div>
   </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">🧪 Factor diagnostic</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
-      Scores each factor on its own, walk-forward. <b>Direction</b> is how often a factor
-      pointed at the eventual winner — below 50% means it is pointing the wrong way.
-      <b>Drop it</b> re-runs the whole backtest with that factor switched off: a positive
-      number there means the model gets <i>better</i> without it.</p>
-    <div id="factordiag-status" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
-    <div id="factordiag-results"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">Factor accuracy</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">How often each factor you provide actually correlates with the winner across all logged games.</p>
-    <div id="model-factor-accuracy"></div>
-  </div>
-  <div class="card" style="margin-bottom:14px;">
-    <div class="card-title">High-confidence failures</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Games where you marked High confidence but the other team won — useful for spotting blind spots.</p>
-    <div id="model-failures"></div>
-  </div>
   <div class="card">
     <div class="card-title">Recent predictions</div>
     <div id="model-recent"></div>
   </div>
-  <div class="card" style="margin-top:14px;">
-    <div class="card-title">Model disagreements</div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Games where you went against the model's pick. Track record shows whether your instincts or the model are right.</p>
-    <div id="model-disagreements"></div>
-  </div>
+  </details>
 </div>
 
 <!-- STATS -->
@@ -2362,6 +2357,14 @@
     <div id="noteconsist-results" style="font-size:12px;"></div>
     <div id="caveat-results" style="font-size:12px;"></div>
     <div id="delivery-results" style="font-size:12px;"></div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-title">🧾 Data coverage</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
+      Teams from the same league play roughly the same number of games, so anyone well below
+      their league's median is either missing games or stored under a second name.</p>
+    <div id="coverage-results"></div>
   </div>
 
   <div class="card" style="margin-bottom:14px;">
@@ -2767,7 +2770,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b264";
+const BUILD_VERSION = "2026.12.11-b271";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -12364,32 +12367,48 @@ setTimeout(() => { try { statSync(); } catch (e) {} }, 20000);
 setInterval(() => { try { statSync(); } catch (e) {} }, 30 * 60000);
 
 // ── Results by champion type (from Mari) ─────────────────────────────────────
-// Each pick is "utility", "bruiser" or "carry" by its Data Dragon primary class:
-// Tank or Support is utility (engage junglers, tank tops, enchanters, engage
-// supports), Fighter is bruiser (Vi, Xin, Aatrox, Jax), and Mage, Assassin or
-// Marksman is carry. Crude, since Riot's classes are broad, but real data.
+// Each pick is one of five types, from its Data Dragon classes and, where it
+// matters, the slot it was played in (picks are stored top, jungle, mid, bot,
+// support):
+//   tank      Tank class outside the support slot (Ornn, Sejuani, K'Sante)
+//   engage    engage supports: Tank class in the support slot or tagged
+//             Tank + Support (Alistar, Leona, Rell, Nautilus support), and
+//             Support class with a Fighter or Tank second class, or none
+//             (Thresh, Braum, Rakan)
+//   enchanter Support class with Mage second (Lulu, Janna, Nami, Milio,
+//             Renata), and Mage + Support in the support slot (Karma)
+//   bruiser   Fighter (Vi, Xin, Aatrox, Jax)
+//   carry     Mage, Assassin, Marksman
+// Crude, since Riot's classes are broad, but real data. Tanks, engage supports
+// and enchanters were one "utility" type until 11 Dec; a "utility" you set
+// back then reads as enchanter.
 // A player's (or team's) wins on each type are set against what the Model Lab
 // expected before the draft in those same games, so a strong team winning a lot
 // doesn't make every pick type look good.
 // Your categories win over Riot's: one per champion (Champions page), and one
 // per pick in a game (the "Played as" chips on Match history), for a build that
 // doesn't fit the champion's usual role, like full-lethality Jarvan.
-const CHAMP_TYPE_KEY = "draftlogger_champ_types_v1";       // synced: { champKey: "utility"|"bruiser"|"carry" }
+const CHAMP_TYPE_KEY = "draftlogger_champ_types_v1";       // synced: { champKey: type }
 const GAME_TYPE_KEY = "draftlogger_game_pick_types_v1";    // synced: { gameId: { blue: [type|null ×5], red: [...] } }
-const PICK_TYPES = ["utility", "bruiser", "carry"];
-const PICK_TYPE_LABEL = { utility: "Utility", bruiser: "Bruiser", carry: "Carry" };
+const PICK_TYPES = ["tank", "engage", "enchanter", "bruiser", "carry"];
+const PICK_TYPE_LABEL = { tank: "Tank", engage: "Engage support", enchanter: "Enchanter", bruiser: "Bruiser", carry: "Carry" };
+const pickTypeFix = t => t === "utility" ? "enchanter" : t;
 let _ctCache = null, _ctKey = "";
 function loadChampTypes() { try { return JSON.parse(localStorage.getItem(CHAMP_TYPE_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function loadGamePickTypes() { try { return JSON.parse(localStorage.getItem(GAME_TYPE_KEY) || "{}") || {}; } catch (e) { return {}; } }
-function riotPickType(champ) {
+// i: the slot (0 top … 4 support), when known.
+function riotPickType(champ, i) {
   const a = champAttrs(champ); if (!a || !a.tags || !a.tags.length) return null;
-  const t = String(a.tags[0]);
-  return t === "Tank" || t === "Support" ? "utility" : t === "Fighter" ? "bruiser" : "carry";
+  const t = String(a.tags[0]), t2 = a.tags[1] ? String(a.tags[1]) : "", sup = i === 4;
+  if (t === "Tank") return sup || t2 === "Support" ? "engage" : "tank";
+  if (t === "Support") return t2 === "Mage" ? "enchanter" : "engage";
+  if (t === "Mage" && t2 === "Support" && sup) return "enchanter";
+  return t === "Fighter" ? "bruiser" : "carry";
 }
-function champPickType(champ) { const k = normChamp(champ); return (k && loadChampTypes()[k]) || riotPickType(champ); }
+function champPickType(champ, i) { const k = normChamp(champ); return (k && pickTypeFix(loadChampTypes()[k])) || riotPickType(champ, i); }
 function pickType(champ, gameId, side, i) {
-  if (gameId != null) { const g = loadGamePickTypes()[gameId]; const t = g && g[side] && g[side][i]; if (t) return t; }
-  return champPickType(champ);
+  if (gameId != null) { const g = loadGamePickTypes()[gameId]; const t = g && g[side] && g[side][i]; if (t) return pickTypeFix(t); }
+  return champPickType(champ, i);
 }
 function setChampType(champKey, type) {
   const m = loadChampTypes();
@@ -12399,11 +12418,11 @@ function setChampType(champKey, type) {
 }
 function champTypeCtlHtml(champKey) {
   if (!champAttrs(champKey)) return "";
-  const mine = loadChampTypes()[champKey] || "", riot = riotPickType(champKey);
+  const mine = pickTypeFix(loadChampTypes()[champKey] || ""), riot = riotPickType(champKey);
   const esc = String(champKey).replace(/'/g, "\\'");
   return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin:4px 0 8px;color:var(--muted);">Pick type
     <select onchange="setChampType('${esc}', this.value)" style="width:auto;font-size:11px;padding:2px 6px;">
-      <option value=""${mine ? "" : " selected"}>${PICK_TYPE_LABEL[riot] || "—"} (Riot's class)</option>
+      <option value=""${mine ? "" : " selected"}>${PICK_TYPE_LABEL[riot] || "—"}${riotPickType(champKey, 4) !== riot ? ` (${PICK_TYPE_LABEL[riotPickType(champKey, 4)].toLowerCase()} when played support)` : " (Riot's class)"}</option>
       ${PICK_TYPES.map(t => `<option value="${t}"${mine === t ? " selected" : ""}>${PICK_TYPE_LABEL[t]}</option>`).join("")}
     </select>${mine ? `<span style="color:var(--yellow);">yours</span>` : ""}</div>`;
 }
@@ -12412,7 +12431,7 @@ function mhPickType(id, side, i) {
   const e = _mhById.get(id); if (!e) return;
   const champ = (e.champions?.[side] || [])[i]; if (!champ) return;
   const all = loadGamePickTypes(), g = all[e.id] || { blue: [null, null, null, null, null], red: [null, null, null, null, null] };
-  const cur = pickType(champ, e.id, side, i), base = champPickType(champ);
+  const cur = pickType(champ, e.id, side, i), base = champPickType(champ, i);
   const next = PICK_TYPES[(PICK_TYPES.indexOf(cur) + 1) % PICK_TYPES.length];
   g[side] = g[side] || [null, null, null, null, null];
   g[side][i] = next === base ? null : next;
@@ -12424,7 +12443,7 @@ function mhPickType(id, side, i) {
 function mhPickTypeHtml(e) {
   if (!seasonEditable(e) || !(e.champions?.blue || []).some(Boolean)) return "";
   const id = mhJsId(e.id), g = loadGamePickTypes()[e.id] || {};
-  const col = { utility: "#4fc3f7", bruiser: "#ffb74d", carry: "#ef5350" };
+  const col = { tank: "#9fa8da", engage: "#4db6ac", enchanter: "#4fc3f7", bruiser: "#ffb74d", carry: "#ef5350" };
   const row = side => `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;">
       <span style="color:${side === "blue" ? "var(--blue)" : "var(--red)"};font-size:11px;min-width:34px;">${side === "blue" ? e.blueTeam : e.redTeam}</span>
       ${(e.champions[side] || []).map((c, i) => { if (!c) return ""; const t = pickType(c, e.id, side, i), own = !!(g[side] && g[side][i]);
@@ -12456,7 +12475,9 @@ function champTypeSplits() {
         // A draft can be heavy on more than one (2 tanks + 2 fighters): it counts in each.
         const c = t => types.filter(x => x === t).length;
         const tk = resolveTeam(side === "blue" ? e.blueTeam : e.redTeam) || (side === "blue" ? e.blueTeam : e.redTeam);
-        if (c("utility") >= 3) add(teams, tk, "utility", won, exp);
+        if (c("tank") >= 2) add(teams, tk, "tank", won, exp);
+        if (c("engage")) add(teams, tk, "engage", won, exp);
+        if (c("enchanter")) add(teams, tk, "enchanter", won, exp);
         if (c("bruiser") >= 2) add(teams, tk, "bruiser", won, exp);
         if (c("carry") >= 3) add(teams, tk, "carry", won, exp);
       }
@@ -12660,8 +12681,8 @@ function renderPlayerProfiles() {
               return ` \u00B7 <span style="color:${col};" title="How far your rank for him sits above his ranked teammates' average in the same games (${c.carryN} games)">carry ${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}</span>`;
             })()}</div>
             ${(() => {
-              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry", bruiser: "bruiser", utility: "utility" });
-              return h ? `<div style="font-size:11px;" title="Carry: champions Riot classes as mages, assassins or marksmen. Bruiser: fighters. Utility: tanks and supports. Wins against the Model Lab's pre-draft chance in the same games. At least 4 games of a type.">${h}</div>` : "";
+              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry", bruiser: "bruiser", tank: "tank", engage: "engage", enchanter: "enchanter" });
+              return h ? `<div style="font-size:11px;" title="Carry: champions Riot classes as mages, assassins or marksmen. Bruiser: fighters. Tank: tanks outside support. Engage: engage supports. Enchanter: enchanter supports. Wins against the Model Lab's pre-draft chance in the same games. At least 4 games of a type.">${h}</div>` : "";
             })()}
             ${(() => {
               const x = statOf(name);
@@ -12857,8 +12878,8 @@ function renderTeamDrafts() {
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
         <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div>
         ${(() => { if (view === "coaches") return ""; const ts = champTypeSplits(); const sp = ts && ts.teams.get(resolveTeam(r.team) || r.team);
-          const h = typeSplitHtml(sp, 4, { utility: "utility-heavy", bruiser: "bruiser-heavy", carry: "carry-heavy" });
-          return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Utility-heavy: 3 or more tanks/supports in the five; bruiser-heavy: 2 or more fighters; carry-heavy: 3 or more mages, assassins or marksmen. A draft can count in more than one. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
+          const h = typeSplitHtml(sp, 4, { tank: "tank-heavy", bruiser: "bruiser-heavy", carry: "carry-heavy", engage: "engage support", enchanter: "enchanter" });
+          return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Tank-heavy: 2 or more tanks in the five; engage support / enchanter: which kind of support the draft had; bruiser-heavy: 2 or more fighters; carry-heavy: 3 or more mages, assassins or marksmen. A draft can count in more than one. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
         ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games you've gone through with context; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
       <div class="td-num"><b style="color:${r.my == null ? "var(--muted)" : myColor(r.my)};">${fmtMy(r.my)}</b><span>${r.mine.length ? r.mine.length + "g" : (r.played ? "0 of " + r.played + "g" : "")}</span></div>
       <div class="td-num"><b style="color:${r.mo == null ? "var(--muted)" : moColor(r.mo)};">${fmtMo(r.mo)}</b><span>${r.model.length ? r.model.length + "g" : (edges ? "" : "loading")}</span></div>
@@ -19027,6 +19048,37 @@ function drLabFor(L, e) {
   return { pre: o(g.pre), post: o(g.post) };
 }
 
+function drDisagreeHtml(rows) {
+  const pc = (w, n) => n ? `${Math.round(w / n * 100)}%` : "–";
+  const cell = (w, n) => `<td style="text-align:right;">${n ? `${pc(w, n)} <span style="color:var(--muted);font-size:10.5px;">${w}/${n}</span>` : "–"}</td>`;
+  let h = "";
+  // Every game the Lab has both numbers for, your read or not.
+  const all = (window.labApi && labApi.ready() && labApi.gamePreds ? labApi.gamePreds() || [] : [])
+    .filter(g => g.pre != null && g.post != null && (g.won === 0 || g.won === 1 || g.won === true || g.won === false) && g.date >= "2026-04-01");
+  if (all.length >= 20) {
+    const split = all.filter(g => (g.pre > 0.5) !== (g.post > 0.5));
+    const pRight = split.filter(g => (g.pre > 0.5) === !!g.won).length;
+    const big = split.filter(g => Math.abs(g.post - g.pre) >= 0.08), bRight = big.filter(g => (g.post > 0.5) === !!g.won).length;
+    h += `<div style="font-size:13px;line-height:1.8;">Player model vs champion model, every game since Apr 1: they picked different winners in <b>${split.length}</b> of ${all.length} games.
+      The champion model was right in <b>${pc(split.length - pRight, split.length)}</b> of those, the player model in ${pc(pRight, split.length)}.
+      ${big.length >= 5 ? `When the draft moved it 8+ points: champion model right ${pc(bRight, big.length)} (${big.length} games).` : ""}</div>`;
+  }
+  // With your read: three voices, four patterns.
+  const R3 = rows.filter(r => r.side && r.pre != null && r.post != null);
+  if (R3.length >= 5) {
+    const pick = r => ({ P: r.pre > 0.5 ? "blue" : "red", C: r.post > 0.5 ? "blue" : "red", Y: r.side });
+    const pats = [["All three agree", r => { const k = pick(r); return k.P === k.C && k.C === k.Y; }],
+                  ["You alone", r => { const k = pick(r); return k.P === k.C && k.Y !== k.P; }],
+                  ["Champion model alone", r => { const k = pick(r); return k.P === k.Y && k.C !== k.P; }],
+                  ["Player model alone", r => { const k = pick(r); return k.C === k.Y && k.P !== k.C; }]];
+    h += `<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:10px;">
+      <tr style="color:var(--muted);"><th style="text-align:left;">The odd one out</th><th style="text-align:right;">Games</th><th style="text-align:right;">You</th><th style="text-align:right;">Player model</th><th style="text-align:right;">Champion model</th></tr>
+      ${pats.map(([label, f]) => { const x = R3.filter(f), right = v => x.filter(r => pick(r)[v] === r.win).length;
+        return `<tr style="border-top:1px solid var(--border);"><td>${label}</td><td style="text-align:right;">${x.length}</td>${cell(right("Y"), x.length)}${cell(right("P"), x.length)}${cell(right("C"), x.length)}</tr>`; }).join("")}</table>
+      <div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:6px;">Each voice as a pick of the winner: the player model before the draft, the champion model after it, and the side your draft read favored. Your ${R3.length} reads that have both model numbers.</div>`;
+  }
+  return h;
+}
 // One row per game you put a draft read on, with everything the page needs.
 function draftRecordRows() {
   const ann = loadAnnotations(), L = drLabLookup();
@@ -19065,7 +19117,7 @@ function draftRecordRows() {
       ? ((side === "blue" ? blueOdds < redOdds : redOdds < blueOdds) ? "fav" : "dog") : null;
     skill = skill === "blue" || skill === "red" ? skill : null;
     rows.push({
-      e, v, side, src, tags, caveat, skill, win, judge, edge, mkt,
+      e, v, side, src, tags, caveat, skill, win, judge, edge, mkt, pre, post: lab && lab.post != null ? lab.post : null,
       lvl: Math.min(2, Math.abs(Math.round(v))),
       hit: side ? side === win : null,
       pSide: side && pre != null ? (side === "blue" ? pre : 1 - pre) : null,
@@ -19320,6 +19372,11 @@ function renderDraftRecord() {
          It counts as a call when the gap is at least ${DR_JUDGE_MIN * 100} points${noCall ? `; it had no clear call on ${noCall} of your games` : ""}.</div>`,
       "Where you and the data disagree is where your read is adding something, or missing something.");
   }
+
+  // 4a · When the models disagree (from Mari): the player model, the champion
+  // model and your read, each as a pick of the winner, and who was right when
+  // they split.
+  try { const h = drDisagreeHtml(rows); if (h) html += card("When the models disagree", h, "Where the voices split is where the information is: each one's record on the games where it was the odd one out."); } catch (err) {}
 
   // 4b · Each source on its own, so live calls and the review backlog can be
   // judged separately.
@@ -19788,7 +19845,6 @@ async function runModelReports() {
     await step("backtest", runFullModelBacktest, "backtest-results", "mr-backtest");
     await step("ablation", runFactorAblation,    "backtest-results", "mr-ablation");
     await step("diag",     runFactorDiagnostic,  "factordiag-results", null);
-    await step("coverage", runCoverageReport,    "coverage-results", null);
     await step("failbd",   runFailureBreakdown,  "failbd-results",   null);
     cache = { sig, at: Date.now(), html };
     try { localStorage.setItem(MODEL_REPORT_KEY, JSON.stringify(cache)); } catch(e) {}
@@ -26190,6 +26246,111 @@ function entryOdds(e) {
   return { blueOdds, redOdds };
 }
 
+// ── Market check (your friend's method) ──────────────────────────────────────
+// For every champion: 1 unit on whichever team played it, every game that has
+// both teams' odds, at the fair price (the bookmaker's margin taken out). The
+// running total is how many units that champion has been worth against the
+// market. Its draft verdict (the sum of both drafts' champion ROIs, from games
+// before each one) runs in shadow mode: scored, never fed into anything.
+const MC_KEY = "draftlogger_marketcheck_v1";   // per device: the filters
+function mcGames() {
+  const out = [];
+  for (const e of loadAllGameData()) {
+    if (e.isStandaloneBet || (e.actualWinner !== "blue" && e.actualWinner !== "red")) continue;
+    const { blueOdds, redOdds } = entryOdds(e);
+    if (!(blueOdds > 1) || !(redOdds > 1)) continue;
+    const b = (e.champions && e.champions.blue || []).filter(Boolean), r = (e.champions && e.champions.red || []).filter(Boolean);
+    if (b.length !== 5 || r.length !== 5) continue;
+    const ib = 1 / blueOdds, ir = 1 / redOdds, pb = ib / (ib + ir);    // fair chance, margin out
+    out.push({ e, date: String(e.date || "").slice(0, 10), pb, win: e.actualWinner, champs: { blue: b.map(normChamp), red: r.map(normChamp) } });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+// One fair 1-unit bet on a side: +(1/p − 1) if it won, −1 if not.
+const mcUnits = (p, won) => won ? 1 / p - 1 : -1;
+function mcTable(games) {
+  const by = new Map();
+  for (const g of games) for (const side of ["blue", "red"]) {
+    const p = side === "blue" ? g.pb : 1 - g.pb, won = g.win === side;
+    for (const c of g.champs[side]) {
+      const r = by.get(c) || { champ: c, n: 0, w: 0, u: 0, v: 0 };
+      r.n++; if (won) r.w++; r.u += mcUnits(p, won); r.v += (1 - p) / p;    // variance of a fair 1u bet
+      by.set(c, r);
+    }
+  }
+  for (const r of by.values()) { r.roi = r.u / r.n; r.z = r.v > 0 ? r.u / Math.sqrt(r.v) : 0; }
+  return by;
+}
+// Walk-forward draft verdict: each game scored from the champion table of the
+// games before it. Champions need 8+ earlier games to count, and their ROI is
+// pulled toward zero (n / (n + 20)) so a hot start doesn't dominate.
+function mcShadow(games) {
+  const by = new Map(), out = [];
+  for (const g of games) {
+    let s = 0, used = 0;
+    for (const side of ["blue", "red"]) for (const c of g.champs[side]) {
+      const r = by.get(c); if (!r || r.n < 8) continue;
+      s += (side === "blue" ? 1 : -1) * (r.u / r.n) * (r.n / (r.n + 20)); used++;
+    }
+    if (used >= 3 && Math.abs(s) >= 0.05) {
+      const side = s > 0 ? "blue" : "red", p = side === "blue" ? g.pb : 1 - g.pb;
+      out.push({ g, side, score: s, units: mcUnits(p, g.win === side), hit: g.win === side, fav: p >= 0.5 });
+    }
+    for (const side of ["blue", "red"]) {
+      const p = side === "blue" ? g.pb : 1 - g.pb, won = g.win === side;
+      for (const c of g.champs[side]) { const r = by.get(c) || { n: 0, u: 0 }; r.n++; r.u += mcUnits(p, won); by.set(c, r); }
+    }
+  }
+  return out;
+}
+function renderMarketCheck() {
+  const el = document.getElementById("mkcheck-results"); if (!el) return;
+  let st = {}; try { st = JSON.parse(localStorage.getItem(MC_KEY) || "{}"); } catch (e) {}
+  const all = mcGames();
+  const years = [...new Set(all.map(g => g.date.slice(0, 4)))].sort().reverse();
+  const yr = st.year && (st.year === "all" || years.includes(st.year)) ? st.year : (years[0] || "all");
+  const minN = st.min || 10, sort = st.sort || "units";
+  const games = yr === "all" ? all : all.filter(g => g.date.startsWith(yr));
+  const ctl = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+    <select onchange="mcSet('year', this.value)" style="font-size:12px;padding:5px 8px;">${["all", ...years].map(y => `<option value="${y}"${y === yr ? " selected" : ""}>${y === "all" ? "Every year" : y}</option>`).join("")}</select>
+    <select onchange="mcSet('min', +this.value)" style="font-size:12px;padding:5px 8px;">${[5, 10, 20, 40].map(n => `<option value="${n}"${n === minN ? " selected" : ""}>${n}+ games</option>`).join("")}</select>
+    <select onchange="mcSet('sort', this.value)" style="font-size:12px;padding:5px 8px;">${[["units", "Most units"], ["worst", "Fewest units"], ["roi", "Best ROI"], ["n", "Most games"]].map(([v, t]) => `<option value="${v}"${v === sort ? " selected" : ""}>${t}</option>`).join("")}</select></div>`;
+  if (games.length < 20) { el.innerHTML = ctl + `<div class="empty">Needs 20 games with both teams' odds and full drafts here; ${games.length} so far. The odds feed fills these in as the season goes.</div>`; return; }
+  const rows = [...mcTable(games).values()];
+  const shown = rows.filter(r => r.n >= 5).sort((a, b) => sort === "worst" ? a.u - b.u : sort === "roi" ? b.roi - a.roi : sort === "n" ? b.n - a.n : b.u - a.u);
+  const conf = r => Math.abs(r.z) >= 2.5 ? "●●●" : Math.abs(r.z) >= 2 ? "●●○" : Math.abs(r.z) >= 1.5 ? "●○○" : "○○○";
+  const sg = v => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
+  const table = `<div style="overflow-x:auto;"><table style="width:100%;font-size:12px;border-collapse:collapse;">
+    <tr style="color:var(--muted);text-align:right;"><th style="text-align:left;">Champion</th><th>Games</th><th>Won</th><th>Units</th><th>ROI</th><th title="How far the units are from what fair coin-flip bets would give by chance: ●●● very unlikely to be luck, ○○○ could easily be luck.">Sure</th></tr>
+    ${shown.slice(0, 60).map(r => { const low = r.n < minN;
+      return `<tr style="text-align:right;border-top:1px solid var(--border);${low ? "opacity:.45;" : ""}"><td style="text-align:left;">${drEsc(r.champ)}</td><td>${r.n}</td><td>${Math.round(r.w / r.n * 100)}%</td>
+        <td style="color:${r.u >= 0 ? "var(--green)" : "#ff4d5e"};font-weight:600;">${sg(r.u)}u</td><td>${sg(r.roi * 100)}%</td><td style="letter-spacing:-1px;">${conf(r)}</td></tr>`; }).join("")}</table></div>`;
+  // Shadow verdict scoreboard, on every game with odds (all years: it only looks back).
+  const sh = mcShadow(all).filter(x => yr === "all" || x.g.date.startsWith(yr));
+  let board = "";
+  if (sh.length >= 10) {
+    const u = sh.reduce((t, x) => t + x.units, 0), hit = sh.filter(x => x.hit).length;
+    let dis = "";
+    try {
+      const reads = new Map(draftRecordRows().rows.filter(r => r.side).map(r => [r.e.id, r]));
+      const both = sh.filter(x => reads.has(x.g.e.id)), split = both.filter(x => reads.get(x.g.e.id).side !== x.side);
+      const mcRight = split.filter(x => x.hit).length;
+      const jud = both.filter(x => { const j = reads.get(x.g.e.id).judge; return j === "blue" || j === "red"; }), jsplit = jud.filter(x => reads.get(x.g.e.id).judge !== x.side);
+      dis = both.length ? `<br>Against your draft read: disagreed on <b>${split.length}</b> of ${both.length}, it was right in ${mcRight}, you in ${split.length - mcRight}.`
+        + (jsplit.length ? ` Against the draft judge: disagreed on ${jsplit.length}, it was right in ${jsplit.filter(x => x.hit).length}.` : "") : "";
+    } catch (e) {}
+    board = `<div style="font-size:12.5px;line-height:1.7;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+      <b>Its draft verdict (shadow mode):</b> ${sh.length} games called, right ${Math.round(hit / sh.length * 100)}%, <b style="color:${u >= 0 ? "var(--green)" : "#ff4d5e"};">${sg(u)}u</b> at fair prices (${sg(u / sh.length * 100)}% a bet).
+      It sided with the market favourite in ${Math.round(sh.filter(x => x.fav).length / sh.length * 100)}% of them.${dis}
+      <div style="font-size:10.5px;color:var(--muted);margin-top:4px;">Each game called only from the games before it: both drafts' champion ROIs added up (champions with 8+ earlier games, pulled toward zero while their sample is small). It feeds nothing.</div></div>`;
+  } else board = `<div style="font-size:11px;color:var(--muted);margin-top:10px;">Its draft verdict starts scoring once champions have 8+ earlier games with odds (${sh.length} games called so far).</div>`;
+  el.innerHTML = ctl + `<div style="font-size:11.5px;color:var(--muted);margin-bottom:8px;">${games.length} games with both teams' odds. Greyed rows have under ${minN} games. With this many champions, expect a few to look sure by luck alone: ●●● is roughly 1 in 80 by chance, so check it holds next split.</div>` + table + board;
+}
+function mcSet(k, v) {
+  let st = {}; try { st = JSON.parse(localStorage.getItem(MC_KEY) || "{}"); } catch (e) {}
+  st[k] = v; try { localStorage.setItem(MC_KEY, JSON.stringify(st)); } catch (e) {}
+  renderMarketCheck();
+}
 // Inputs as the form currently has them.
 function inputsFromForm() {
   const bt = resolveTeam((document.getElementById("blue-team") || {}).value || "");
@@ -26269,7 +26430,8 @@ function labFormInput() {
   const v = id => ((document.getElementById(id) || {}).value || "").trim();
   return { blueTeam: v("blue-team"), redTeam: v("red-team"), league: v("league"),
            bluePlayers: (pickedPlayers.blue || []).slice(), redPlayers: (pickedPlayers.red || []).slice(),
-           champs: { blue: (pickedChamps.blue || []).slice(), red: (pickedChamps.red || []).slice() } };
+           champs: { blue: (pickedChamps.blue || []).slice(), red: (pickedChamps.red || []).slice() },
+           odds: { blue: parseFloat(v("mkt-blue-odds")) || null, red: parseFloat(v("mkt-red-odds")) || null } };
 }
 function labSnapshot() {
   if (!window.labApi || !labApi.ready() || logMode === "vod") return null;
@@ -26315,7 +26477,7 @@ function renderLogLab() {
   const row = m =>
     `<div style="display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:3px 0;font-size:12px;">
        <span style="color:var(--muted);">${m.name}${m.postDraft ? ` <span style="font-size:10px;border:1px solid var(--border);border-radius:999px;padding:0 6px;">draft</span>` : ""}</span>
-       <span style="font-weight:600;text-align:right;">${m.p == null ? `<span style="color:var(--muted);font-weight:400;">${m.pending ? `catching up ${Math.round(((labApi.origStatus() || {}).pct || 0) * 100)}%` : "needs all 10 picks"}</span>` : `${fav(m.p)} ${pc(conf(m.p))}`}</span></div>`;
+       <span style="font-weight:600;text-align:right;">${m.p == null ? `<span style="color:var(--muted);font-weight:400;">${m.pending ? `catching up ${Math.round(((labApi.origStatus() || {}).pct || 0) * 100)}%` : m.needsOdds ? "needs both odds" : "needs all 10 picks"}</span>` : `${fav(m.p)} ${pc(conf(m.p))}`}</span></div>`;
   // The draft models up front; the other pre-draft variants folded away, best record first.
   const draftRows = r.models.filter(m => m.postDraft).map(row).join("");
   const rest = r.models.filter(m => !m.postDraft && m.id !== "players")
@@ -36063,12 +36225,14 @@ function show(screen) {
     if (screen === "vodrate") { ensureChampionData().then(() => {}); pickVodGame(); }
     if (screen === "champions") {
       ensureChampionData().then(() => { try { renderChampions(); } catch(e) {} });
+      setTimeout(() => { try { renderMarketCheck(); } catch(e) { logAppError("render", "Market check: " + e.message, "renderMarketCheck"); } }, 150);
       setTimeout(() => { try { maybeRefreshSwingStats(); } catch(e) {} }, 200);
     }
     if (screen === "model")     { try { renderChampWatch(); renderStreakCard(); } catch(e) {} try { runModelReports(); } catch(e) {} }
     if (screen === "tiers")     { try { suggestTiers(); } catch(e) {} }
     if (screen === "settings")  {
       try { scanDuplicates(); } catch(e) {}
+      setTimeout(() => { try { if (!storeStillLoading()) runCoverageReport(); } catch(e) {} }, 300);
       try {
         const f = document.getElementById("lpl-proxy-url");
         if (f && document.activeElement !== f) f.value = localStorage.getItem(LPL_PROXY_KEY) || "";
@@ -36716,6 +36880,10 @@ const LAB = (() => {
         gnum: x.gameNumber || 0, blue_team: r.bt, red_team: r.rt,
         blue: r.bp.map(n => stripTag(n, tags)), red: r.rp.map(n => stripTag(n, tags)),
         blue_won: x.actualWinner === "blue" ? 1 : 0, src: r.src || "unlabelled",
+        // Fair market chance for blue (margin out), when both teams' odds are stored.
+        mkt: (() => { try { const o = typeof entryOdds === "function" ? entryOdds(x) : { blueOdds: parseFloat(x.mktBlueOdds), redOdds: parseFloat(x.mktRedOdds) };
+          if (!(o.blueOdds > 1) || !(o.redOdds > 1)) return null; const ib = 1 / o.blueOdds, ir = 1 / o.redOdds, q = ib / (ib + ir);
+          return r.fix === "swapped" ? 1 - q : q; } catch (e) { return null; } })(),
         // Champions are stored on the same side as the players they were
         // recorded with (both come from the same game data or the same form),
         // so when the rosters are swapped onto the right teams the champions
@@ -36941,7 +37109,8 @@ const LAB = (() => {
     const results = VARIANTS.map(v => {
       const model = v.make();
       const preds = walk(model, sets[v.data].games);
-      return { ...v, model, preds, games: sets[v.data].games };
+      // The market models are scored only where there were odds to read.
+      return { ...v, model, preds, games: v.market ? sets[v.data].games.filter(g => g.mkt != null) : sets[v.data].games };
     });
     return { all, noOE, results };
   }
@@ -37509,7 +37678,39 @@ const LAB_EXTRA = ((LAB) => {
     }
   }
 
-  return { PlayerUncertain, PlayerForm, PlayerRoles, PlayerChamps, Blend, Judge };
+  // The market on its own: the fair chance from the stored odds. Games without
+  // odds fall back to the player model, so the two market models are only
+  // comparable to each other (the Lab board scores them on games with odds).
+  class Market {
+    constructor() { this.base = new LAB.PlayerRatings(); }
+    predict(g, peek) { return g.mkt > 0 && g.mkt < 1 ? g.mkt : this.base.predict(g, peek); }
+    learn(g) { this.base.learn(g, this.base.predict(g)); }
+  }
+  // Your friend's method as a model: the market's fair chance, moved by each
+  // champion's units against the market so far (1 fair unit on its team every
+  // game with odds, ROI pulled toward zero by n / (n + 20)). How far the
+  // champions move it is learned as it goes, from 1 log-odds per unit of
+  // ROI difference, so it shrinks toward zero if the units carry nothing.
+  class MarketChamps {
+    constructor(o = {}) { Object.assign(this, { lr: 0.02, a: 1 }, o); this.base = new LAB.PlayerRatings(); this.c = new Map(); }
+    roi(c) { const r = this.c.get(c); return r ? r.u / (r.n + 20) : 0; }
+    d(g) { return g.champs ? g.champs.blue.reduce((t, c) => t + this.roi(c), 0) / 5 - g.champs.red.reduce((t, c) => t + this.roi(c), 0) / 5 : 0; }
+    predict(g, peek) {
+      if (!(g.mkt > 0 && g.mkt < 1)) return this.base.predict(g, peek);
+      return sig(logit(g.mkt) + this.a * 2 * this.d(g));
+    }
+    learn(g, p) {
+      this.base.learn(g, this.base.predict(g));
+      if (!(g.mkt > 0 && g.mkt < 1) || !g.champs) return;
+      const d = this.d(g); this.a = Math.max(0, this.a + this.lr * (g.blue_won - p) * 2 * d);
+      for (const [side, q] of [["blue", g.mkt], ["red", 1 - g.mkt]]) {
+        const won = (side === "blue") === !!g.blue_won;
+        for (const c of g.champs[side]) { const r = this.c.get(c) || { n: 0, u: 0 }; r.n++; r.u += won ? 1 / q - 1 : -1; this.c.set(c, r); }
+      }
+    }
+  }
+
+  return { PlayerUncertain, PlayerForm, PlayerRoles, PlayerChamps, Blend, Judge, Market, MarketChamps };
 })(LAB);
 if (typeof module !== "undefined") module.exports = LAB_EXTRA;
 
@@ -37523,6 +37724,10 @@ LAB.VARIANTS.push(
     about: "Learns how much each role (top, jungle, mid, bot, support) swings games." },
   { id: "champs", name: "Player ratings · champions", data: "all", make: () => new LAB_EXTRA.PlayerChamps({ kc: 0.01, wc: 1, fade: 1 }), postDraft: true,
     about: "Adds how each champion has been performing. Only possible once the draft is known." },
+  { id: "market", name: "Market (fair odds)", data: "all", make: () => new LAB_EXTRA.Market(), postDraft: true, market: true,
+    about: "The bookmaker's price with the margin taken out. The bar the market-check model has to beat. Scored on games with odds." },
+  { id: "mkt_champs", name: "Market check · champions", data: "all", make: () => new LAB_EXTRA.MarketChamps(), postDraft: true, market: true,
+    about: "Your friend's method: the fair market price, moved by each champion's units won against the market so far. Scored on games with odds, against the market alone." },
   { id: "blend", name: "Blend · players + team Elo", data: "all", make: () => new LAB_EXTRA.Blend(),
     about: "70% player ratings, 30% team Elo." },
   { id: "judge", name: "Judge", data: "all", make: () => new LAB_EXTRA.Judge([
@@ -37695,7 +37900,7 @@ LAB.VARIANTS.push(
     const sig = z => 1 / (1 + Math.exp(-z)), lg = p => Math.log(p / (1 - p));
     const out = new Map();
     for (const r of R.results) {
-      if (r.model) { try { out.set(r.id, r.model.predict({ ...g }, true)); } catch (e) {} }
+      if (r.model && !r.market) { try { out.set(r.id, r.model.predict({ ...g }, true)); } catch (e) {} }   // no live odds here
     }
     const o = R.orig;
     if (o && o.status === "done" && R.origRows) {
@@ -37997,7 +38202,7 @@ LAB.VARIANTS.push(
     run.origRows = rows;
     run.orig = { status: "done", learned: learn.weights, bias: learn.bias, reused: done.reused, rows: rows.length, mine: rows.filter(r => r.mine).length,
       rated: rows.filter(r => r.draftPref != null || (r.skillAdv && r.skillAdv !== "unsure") || (r.execDemand && (r.execDemand.diff != null || (r.execDemand.blue && r.execDemand.red)))).length };
-    renderBoard(); renderCalib(); renderRecent(); renderOrigStatus(); renderUpcoming();
+    renderBoard(); renderCalib(); renderRecent(); renderOrigStatus(); renderUpcoming(); try { renderScorecard(); } catch (e) {}
     try { if (typeof onLabUpdated === "function") onLabUpdated(); } catch (e) {}
   }
 
@@ -38087,7 +38292,7 @@ LAB.VARIANTS.push(
     $("recent").innerHTML = recent.map(g => {
       const winner = g.blue_won ? g.blue_team : g.red_team, loser = g.blue_won ? g.red_team : g.blue_team;
       const dots = models.map(r => { const i = num.get(r.id) - 1;
-        const p = r.preds.get(g.id);
+        const p = r.market && g.mkt == null ? null : r.preds.get(g.id);
         if (p == null) return `<span class="dot" title="${esc(r.name)}: not in its data" style="background:var(--surface2)"></span>`;
         const ok = (p > 0.5) === !!g.blue_won;
         const conf = Math.max(p, 1 - p);
@@ -38101,6 +38306,58 @@ LAB.VARIANTS.push(
     }).join("");
   }
 
+  // ── Prediction scorecard (from Mari) ──────────────────────────────────────
+  // For one day or one event: the player model's pick in every game, how many
+  // it got right against how many its own chances said it should (the
+  // calibration gap), and its Brier score against the market's on the games
+  // that had odds. With a line to copy.
+  const SC_KEY = "modellab_scorecard_v1";
+  function renderScorecard() {
+    const el = $("scorecard"); if (!el || !state.run) return;
+    const R = state.run, pre = R.results.find(r => r.id === "players"); if (!pre) return;
+    const games = pre.games.filter(g => pre.preds.get(g.id) != null);
+    if (!games.length) { el.innerHTML = `<div class="empty">No games yet.</div>`; return; }
+    let st = {}; try { st = JSON.parse(ls(SC_KEY) || "{}"); } catch (e) {}
+    const days = [...new Set(games.map(g => g.date))].sort().reverse();
+    const evMap = new Map();
+    for (const g of games) { const k = (g.league || "?") + "|" + g.date.slice(0, 4); evMap.set(k, Math.max(evMap.get(k) || 0, Date.parse(g.date))); }
+    const events = [...evMap.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    const mode = st.mode === "event" ? "event" : "day";
+    const pick = mode === "day" ? (days.includes(st.day) ? st.day : days[0]) : (events.includes(st.ev) ? st.ev : events[0]);
+    const set = mode === "day" ? games.filter(g => g.date === pick) : games.filter(g => (g.league || "?") + "|" + g.date.slice(0, 4) === pick);
+    const p = g => pre.preds.get(g.id);
+    const right = set.filter(g => (p(g) > 0.5) === !!g.blue_won).length;
+    const expRight = set.reduce((t, g) => t + Math.max(p(g), 1 - p(g)), 0);
+    const brier = (list, f) => list.length ? list.reduce((t, g) => t + (f(g) - g.blue_won) ** 2, 0) / list.length : null;
+    const withOdds = set.filter(g => g.mkt != null);
+    const bM = brier(withOdds, p), bK = brier(withOdds, g => g.mkt), bAll = brier(set, p);
+    const mktRight = withOdds.filter(g => (g.mkt > 0.5) === !!g.blue_won).length;
+    const gap = (expRight - right) / set.length * 100;
+    const label = mode === "day" ? new Date(pick + "T12:00:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric" }) : pick.replace("|", " ");
+    const line = `Model scorecard, ${label}: ${right}/${set.length} picks right (${pct(right / set.length)}), expected ${expRight.toFixed(1)}`
+      + `${withOdds.length ? `; Brier ${bM.toFixed(3)} vs market ${bK.toFixed(3)} on ${withOdds.length} games with odds (market picks ${mktRight}/${withOdds.length})` : ""}. Player-ratings model, each game predicted from earlier games only.`;
+    const rows = set.slice().sort((a, b) => (a.date + a.gnum).localeCompare(b.date + b.gnum)).map(g => {
+      const q = p(g), fav = q > 0.5 ? g.blue_team : g.red_team, ok = (q > 0.5) === !!g.blue_won;
+      const m = g.mkt != null ? `<span class="muted">mkt ${esc(g.mkt > 0.5 ? g.blue_team : g.red_team)} ${pct(Math.max(g.mkt, 1 - g.mkt))}</span>` : "";
+      return `<div class="lab">${mode === "event" ? `<span class="muted">${esc(g.date.slice(5))}</span> ` : ""}${esc(g.blue_team)} v ${esc(g.red_team)}${g.gnum ? ` <span class="muted">G${g.gnum}</span>` : ""}</div>
+        <div class="pk" style="color:${ok ? "var(--green)" : "var(--red)"}">${ok ? "✓" : "✗"} ${esc(fav)} ${pct(Math.max(q, 1 - q))}</div><div class="pc">${m}</div>`;
+    }).join("");
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+        <select id="lab-sc-mode"><option value="day"${mode === "day" ? " selected" : ""}>One day</option><option value="event"${mode === "event" ? " selected" : ""}>One event</option></select>
+        <select id="lab-sc-pick">${(mode === "day" ? days.slice(0, 120) : events).map(x => `<option value="${esc(x)}"${x === pick ? " selected" : ""}>${esc(mode === "day" ? x : x.replace("|", " "))}</option>`).join("")}</select></div>
+      <div class="kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:10px">
+        <div><div class="tiny muted">Picks right</div><b>${right}/${set.length}</b> <span class="muted">${pct(right / set.length)}</span></div>
+        <div><div class="tiny muted">Expected right</div><b>${expRight.toFixed(1)}</b> <span class="muted" title="Expected minus actual, as a share of games: positive means the model was more confident than it earned">gap ${gap >= 0 ? "+" : "−"}${Math.abs(gap).toFixed(1)} pts</span></div>
+        <div><div class="tiny muted">Brier, model</div><b>${(withOdds.length ? bM : bAll).toFixed(3)}</b> <span class="muted">${withOdds.length ? `${withOdds.length} with odds` : "all games"}</span></div>
+        <div><div class="tiny muted">Brier, market</div><b>${bK != null ? bK.toFixed(3) : "–"}</b> <span class="muted">${withOdds.length ? `picks ${mktRight}/${withOdds.length}` : "no odds"}</span></div>
+      </div>
+      ${set.length > 20 ? `<details><summary class="tiny muted">All ${set.length} games</summary><div class="others">${rows}</div></details>` : `<div class="others">${rows}</div>`}
+      <div class="tiny muted" style="margin-top:8px">Brier: the average squared miss, lower is better (0.25 = coin flips). The market is Thunderpick's price with the margin removed, from the games' stored odds.</div>
+      <button class="btn" style="margin-top:8px" id="lab-sc-copy">Copy as text</button>`;
+    $("sc-mode").onchange = ev => { st.mode = ev.target.value; lsSet(SC_KEY, JSON.stringify(st)); renderScorecard(); };
+    $("sc-pick").onchange = ev => { if (mode === "day") st.day = ev.target.value; else st.ev = ev.target.value; lsSet(SC_KEY, JSON.stringify(st)); renderScorecard(); };
+    $("sc-copy").onclick = async ev => { try { await navigator.clipboard.writeText(line); ev.target.textContent = "Copied"; } catch (e) { prompt("Copy this:", line); } };
+  }
   const openPanels = new Set();
   function renderUpcoming() {
     const el = $("upcoming");
@@ -38434,7 +38691,7 @@ LAB.VARIANTS.push(
       const n = `G${r.number || "?"}`;
       if (!r.winnerCode) return `<div class="sg"><div class="sgl"><span>${n}</span><span class="muted">result pending</span></div></div>`;
       if (!g) return `<div class="sg"><div class="sgl"><span>${n} · <b>${esc(r.winnerCode)}</b> won</span><span class="muted">no lineups</span></div></div>`;
-      const calls = models.map(m => ({ m, p: m.preds.get(g.id) })).filter(x => x.p != null);
+      const calls = models.map(m => ({ m, p: m.preds.get(g.id) })).filter(x => x.p != null && (!x.m.market || g.mkt != null));
       const right = calls.filter(x => (x.p > 0.5) === !!g.blue_won).length;
       const pp = R.results[0].preds.get(g.id), ok = (pp > 0.5) === !!g.blue_won;
       const champs = sd => (r.champs ? r.champs[sd] : g.champs ? g.champs[sd] : []).map(esc).join(", ") || "–";
@@ -38534,7 +38791,7 @@ LAB.VARIANTS.push(
   function renderAll() {
     $("setup").style.display = "none";
     $("main").style.display = "";
-    renderStatus(); renderBoard(); renderCalib(); renderRecent(); renderUpcoming(); renderData(); renderOrigStatus();
+    renderStatus(); renderBoard(); renderCalib(); renderRecent(); renderUpcoming(); renderData(); renderOrigStatus(); try { renderScorecard(); } catch (e) {}
   }
 
   function renderSetup() {
@@ -38672,11 +38929,13 @@ LAB.VARIANTS.push(
     const hasDraft = five(o.champs && o.champs.blue) && five(o.champs && o.champs.red);
     const g = { date: new Date().toISOString().slice(0, 10), league: o.league || (ra || rb || {}).league || "",
       blue_team: ra ? ra.name : o.blueTeam, red_team: rb ? rb.name : o.redTeam, blue: bp, red: rp,
-      champs: hasDraft ? { blue: o.champs.blue.map(LAB.champKey), red: o.champs.red.map(LAB.champKey) } : null };
+      champs: hasDraft ? { blue: o.champs.blue.map(LAB.champKey), red: o.champs.red.map(LAB.champKey) } : null,
+      mkt: o.odds && o.odds.blue > 1 && o.odds.red > 1 ? (1 / o.odds.blue) / (1 / o.odds.blue + 1 / o.odds.red) : null };
     const models = [];
     for (const r of R.results) {
       if (r.id === "blue" || r.original) continue;
       if (r.postDraft && !hasDraft) { models.push({ id: r.id, name: r.name, postDraft: true, p: null }); continue; }
+      if (r.market && g.mkt == null) { models.push({ id: r.id, name: r.name, postDraft: true, p: null, needsOdds: true }); continue; }
       try { models.push({ id: r.id, name: r.name, postDraft: !!r.postDraft, p: r.model.predict({ ...g }, true) }); } catch (e) {}
     }
     const orig = R.orig;
@@ -38751,7 +39010,7 @@ let _rvCache = null;
       const pre = R.results.find(r => r.id === "players"), post = R.results.find(r => r.id === "champs");
       if (!pre) return null;
       return pre.games.map(g => ({ id: g.id, date: g.date, gnum: g.gnum || 0, blue: g.blue_team, red: g.red_team,
-        pre: pre.preds.get(g.id) ?? null, post: post && g.champs ? (post.preds.get(g.id) ?? null) : null }));
+        pre: pre.preds.get(g.id) ?? null, post: post && g.champs ? (post.preds.get(g.id) ?? null) : null, won: g.blue_won, league: g.league }));
     },
     // How the player model rates five players as a team (its average player
     // rating), read without changing anything. For the Teams page's model rank.
