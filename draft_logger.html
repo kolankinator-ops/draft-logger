@@ -867,6 +867,7 @@
     <select id="mh-need" onchange="renderMatchHistory()" title="Rewatch: series with a game still missing ranks, closeness or First Selection" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="">All games</option>
       <option value="need">Needs your input</option>
+      <option value="check">Check these</option>
     </select>
     <select id="mh-order" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="new">Newest first</option>
@@ -1699,7 +1700,7 @@
         <option value="carry">Most carrying</option>
         <option value="carried">Most carried</option>
         <option value="stats">Stats score</option>
-        <option value="picktype">Carry vs utility split</option>
+        <option value="picktype">Pick type split</option>
         <option value="unrealized">Unluckiest (stats)</option>
       </select>
     </div>
@@ -2766,7 +2767,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b256";
+const BUILD_VERSION = "2026.12.11-b260";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -6838,7 +6839,7 @@ function renderChampions() {
         </div>`;
       })();
 
-    const _swingStrip = champDraftStripHtml(champId, draftStats) + swingHtml;   // placed above the role cards
+    const _swingStrip = champTypeCtlHtml(champId) + champDraftStripHtml(champId, draftStats) + swingHtml;   // placed above the role cards
     const roleCards = roles.map(([role, rd]) => {
       // Keep the numeric value for the colour thresholds and a formatted string
       // for display — conflating the two silently broke both.
@@ -9024,6 +9025,18 @@ function mhGames() {
   }
   // Rewatch queue: keep whole series where any game still needs something.
   const need = (document.getElementById("mh-need") || {}).value || "";
+  if (need === "check") {
+    // Only the games themselves: a result worked out rather than read, or First Selection not tapped.
+    const ctx = { fs: loadFirstSel(), fsc: loadFsChoice() };
+    _mhCheckCounts = { result: 0, fs: 0 };
+    const keep = out.filter(row => {
+      const why = mhCheckReasons({ ...row.e, gameNumber: row.e.gameNumber || row.gameNum }, ctx);
+      if (why.includes("result")) _mhCheckCounts.result++;
+      if (why.includes("fs")) _mhCheckCounts.fs++;
+      return why.length > 0;
+    });
+    return mhOrder(keep);
+  }
   if (need) {
     const ctx = { reviews: loadReviews(), close: loadCloseness(), fs: loadFirstSel(), fsc: loadFsChoice() };
     const want = new Set();
@@ -9144,8 +9157,9 @@ function renderMatchHistory() {
   _mhById = new Map(rows.map(r => [r.e.id, r.e]));
   const lg = mhLeague();
   const countEl = document.getElementById("mh-count");
+  const chk = (document.getElementById("mh-need") || {}).value === "check" && _mhCheckCounts;
   if (countEl) countEl.textContent = rows.length
-    ? `${lg ? lg + " \u00B7 " : ""}${rows.length} game${rows.length === 1 ? "" : "s"}${hide ? " · winners hidden" : ""}`
+    ? `${lg ? lg + " \u00B7 " : ""}${rows.length} game${rows.length === 1 ? "" : "s"}${chk ? ` \u00B7 ${_mhCheckCounts.result} result${_mhCheckCounts.result === 1 ? "" : "s"} to confirm \u00B7 ${_mhCheckCounts.fs} missing First Selection` : ""}${hide ? " · winners hidden" : ""}`
     : "";
 
   if (!rows.length) {
@@ -9993,6 +10007,29 @@ function mhFirstSelHtml(e) {
 // ── Rewatch queue ────────────────────────────────────────────────────────────
 // What a game still needs from you: players ranked (all ten), closeness set on
 // this panel, and for Game 1 who had First Selection. Pick order fills itself.
+// "Check these": a result the importer worked out from the feed instead of
+// reading it (you confirm it, or flip it), and finished games with First
+// Selection not tapped.
+let _mhCheckCounts = null;
+function resultUnsure(e) { return !!(e.isBulkImport && e.actualWinner && (!e.winnerConfidence || e.winnerConfidence === "inferred")); }
+function mhCheckReasons(e, ctx) {
+  const out = [];
+  if (resultUnsure(e)) out.push("result");
+  if (seasonEditable(e) && (e.actualWinner === "blue" || e.actualWinner === "red") && (!fsChooserOf(e, ctx.fs) || !fsChoiceOf(e, ctx.fsc))) out.push("fs");
+  return out;
+}
+function mhResultCheckHtml(e) {
+  if (!resultUnsure(e)) return "";
+  if (!spoilersOn()) return `<div style="font-size:12px;color:var(--yellow);">This game's result was worked out from the feed, not read. Show winners (👁) to check it.</div>`;
+  const id = mhJsId(e.id), w = e.actualWinner === "blue" ? e.blueTeam : e.redTeam, l = e.actualWinner === "blue" ? e.redTeam : e.blueTeam;
+  const other = e.actualWinner === "blue" ? "red" : "blue";
+  return `<div style="font-size:12px;background:var(--surface2);border:1px dashed var(--yellow);border-radius:6px;padding:7px 9px;">
+      <span style="color:var(--yellow);">Result worked out from the feed, not read:</span> <b>${w}</b> won.
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;" onclick="mhSetWinner('${id}','${e.actualWinner}')">✓ Right</button>
+        <button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;" onclick="mhSetWinner('${id}','${other}')">No, ${l} won</button>
+      </div></div>`;
+}
 function gameNeeds(e, ctx) {
   if (!seasonEditable(e) || (e.actualWinner !== "blue" && e.actualWinner !== "red")) return [];
   const out = [];
@@ -10292,10 +10329,11 @@ function soloByPlayer() {
 }
 
 function mhRatePanelHtml(e) {
-  const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e);
-  return mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
+  const close = mhCloseRowHtml(e), ord = mhDraftOrderHtml(e), fs = mhFirstSelHtml(e), rc = mhResultCheckHtml(e);
+  return (rc ? rc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
     (fs ? fs + `<div style="height:10px;"></div>` : "") +
-    (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
+    (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") +
+    (mhPickTypeHtml(e) ? mhPickTypeHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
 }
 function mhPlayerRanksHtml(e) {
   const players = mhRoster(e);
@@ -12133,22 +12171,78 @@ setTimeout(() => { try { statSync(); } catch (e) {} }, 20000);
 setInterval(() => { try { statSync(); } catch (e) {} }, 30 * 60000);
 
 // ── Results by champion type (from Mari) ─────────────────────────────────────
-// Each pick is "carry" or "utility" by its Data Dragon primary class: Tank or
-// Support is utility (engage junglers, tank tops, enchanters, engage supports),
-// anything else is carry. Crude, since Riot's classes are broad, but real data.
+// Each pick is "utility", "bruiser" or "carry" by its Data Dragon primary class:
+// Tank or Support is utility (engage junglers, tank tops, enchanters, engage
+// supports), Fighter is bruiser (Vi, Xin, Aatrox, Jax), and Mage, Assassin or
+// Marksman is carry. Crude, since Riot's classes are broad, but real data.
 // A player's (or team's) wins on each type are set against what the Model Lab
 // expected before the draft in those same games, so a strong team winning a lot
 // doesn't make every pick type look good.
+// Your categories win over Riot's: one per champion (Champions page), and one
+// per pick in a game (the "Played as" chips on Match history), for a build that
+// doesn't fit the champion's usual role, like full-lethality Jarvan.
+const CHAMP_TYPE_KEY = "draftlogger_champ_types_v1";       // synced: { champKey: "utility"|"bruiser"|"carry" }
+const GAME_TYPE_KEY = "draftlogger_game_pick_types_v1";    // synced: { gameId: { blue: [type|null ×5], red: [...] } }
+const PICK_TYPES = ["utility", "bruiser", "carry"];
+const PICK_TYPE_LABEL = { utility: "Utility", bruiser: "Bruiser", carry: "Carry" };
 let _ctCache = null, _ctKey = "";
-function pickType(champ) {
+function loadChampTypes() { try { return JSON.parse(localStorage.getItem(CHAMP_TYPE_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function loadGamePickTypes() { try { return JSON.parse(localStorage.getItem(GAME_TYPE_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function riotPickType(champ) {
   const a = champAttrs(champ); if (!a || !a.tags || !a.tags.length) return null;
   const t = String(a.tags[0]);
-  return t === "Tank" || t === "Support" ? "utility" : "carry";
+  return t === "Tank" || t === "Support" ? "utility" : t === "Fighter" ? "bruiser" : "carry";
+}
+function champPickType(champ) { const k = normChamp(champ); return (k && loadChampTypes()[k]) || riotPickType(champ); }
+function pickType(champ, gameId, side, i) {
+  if (gameId != null) { const g = loadGamePickTypes()[gameId]; const t = g && g[side] && g[side][i]; if (t) return t; }
+  return champPickType(champ);
+}
+function setChampType(champKey, type) {
+  const m = loadChampTypes();
+  if (type && PICK_TYPES.includes(type)) m[champKey] = type; else delete m[champKey];
+  localStorage.setItem(CHAMP_TYPE_KEY, JSON.stringify(m)); try { requestSync(); } catch (e) {}
+  _ctCache = null;
+}
+function champTypeCtlHtml(champKey) {
+  if (!champAttrs(champKey)) return "";
+  const mine = loadChampTypes()[champKey] || "", riot = riotPickType(champKey);
+  const esc = String(champKey).replace(/'/g, "\\'");
+  return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin:4px 0 8px;color:var(--muted);">Pick type
+    <select onchange="setChampType('${esc}', this.value)" style="width:auto;font-size:11px;padding:2px 6px;">
+      <option value=""${mine ? "" : " selected"}>${PICK_TYPE_LABEL[riot] || "—"} (Riot's class)</option>
+      ${PICK_TYPES.map(t => `<option value="${t}"${mine === t ? " selected" : ""}>${PICK_TYPE_LABEL[t]}</option>`).join("")}
+    </select>${mine ? `<span style="color:var(--yellow);">yours</span>` : ""}</div>`;
+}
+// "Played as" on the Match history panel: tap a pick to cycle its type for this game.
+function mhPickType(id, side, i) {
+  const e = _mhById.get(id); if (!e) return;
+  const champ = (e.champions?.[side] || [])[i]; if (!champ) return;
+  const all = loadGamePickTypes(), g = all[e.id] || { blue: [null, null, null, null, null], red: [null, null, null, null, null] };
+  const cur = pickType(champ, e.id, side, i), base = champPickType(champ);
+  const next = PICK_TYPES[(PICK_TYPES.indexOf(cur) + 1) % PICK_TYPES.length];
+  g[side] = g[side] || [null, null, null, null, null];
+  g[side][i] = next === base ? null : next;
+  if ([...g.blue, ...g.red].some(Boolean)) all[e.id] = g; else delete all[e.id];
+  localStorage.setItem(GAME_TYPE_KEY, JSON.stringify(all)); try { requestSync(); } catch (e2) {}
+  _ctCache = null;
+  mhRepaint(id);
+}
+function mhPickTypeHtml(e) {
+  if (!seasonEditable(e) || !(e.champions?.blue || []).some(Boolean)) return "";
+  const id = mhJsId(e.id), g = loadGamePickTypes()[e.id] || {};
+  const col = { utility: "#4fc3f7", bruiser: "#ffb74d", carry: "#ef5350" };
+  const row = side => `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;">
+      <span style="color:${side === "blue" ? "var(--blue)" : "var(--red)"};font-size:11px;min-width:34px;">${side === "blue" ? e.blueTeam : e.redTeam}</span>
+      ${(e.champions[side] || []).map((c, i) => { if (!c) return ""; const t = pickType(c, e.id, side, i), own = !!(g[side] && g[side][i]);
+        return `<button onclick="mhPickType('${id}','${side}',${i})" style="font-size:10.5px;padding:2px 7px;border-radius:10px;border:1px ${own ? "solid" : "dashed"} ${col[t] || "var(--border)"};background:transparent;color:var(--text);cursor:pointer;" title="Tap to change what ${c} was played as in this game">${c} <b style="color:${col[t] || "var(--muted)"};">${t ? PICK_TYPE_LABEL[t] : "?"}</b></button>`; }).join("")}</div>`;
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Played as (tap to change for this game; solid = changed):</div>${row("blue")}${row("red")}`;
 }
 function champTypeSplits() {
   if (!window.labApi || !labApi.ready() || !_champAttrs) return null;
   loadAllGameData();
-  const key = _allGamesKey + "|" + (labApi.origStatus() ? 1 : 0) + "|" + (labApi.gamePreds() || []).length;
+  const key = _allGamesKey + "|" + (labApi.origStatus() ? 1 : 0) + "|" + (labApi.gamePreds() || []).length + "|" +
+    (localStorage.getItem(CHAMP_TYPE_KEY) || "") + "|" + (localStorage.getItem(GAME_TYPE_KEY) || "");
   if (_ctCache && _ctKey === key) return _ctCache;
   const pre = new Map((labApi.gamePreds() || []).filter(g => g.pre != null).map(g => [g.id, g.pre]));
   const players = new Map(), teams = new Map(), games = new Map();
@@ -12162,13 +12256,16 @@ function champTypeSplits() {
     const g = {};
     for (const side of ["blue", "red"]) {
       const won = e.actualWinner === side, exp = side === "blue" ? p : 1 - p;
-      const types = (e.champions[side] || []).map(pickType);
+      const types = (e.champions[side] || []).map((c, i) => c ? pickType(c, e.id, side, i) : null);
       g[side] = types;
       (e.players[side] || []).forEach((n, i) => { if (n && types[i]) add(players, n + "|" + i, types[i], won, exp); });
       if (types.filter(Boolean).length === 5) {
-        const u = types.filter(t => t === "utility").length;
-        const bucket = u >= 3 ? "utility" : u <= 1 ? "carry" : "standard";
-        add(teams, resolveTeam(side === "blue" ? e.blueTeam : e.redTeam) || (side === "blue" ? e.blueTeam : e.redTeam), bucket, won, exp);
+        // A draft can be heavy on more than one (2 tanks + 2 fighters): it counts in each.
+        const c = t => types.filter(x => x === t).length;
+        const tk = resolveTeam(side === "blue" ? e.blueTeam : e.redTeam) || (side === "blue" ? e.blueTeam : e.redTeam);
+        if (c("utility") >= 3) add(teams, tk, "utility", won, exp);
+        if (c("bruiser") >= 2) add(teams, tk, "bruiser", won, exp);
+        if (c("carry") >= 3) add(teams, tk, "carry", won, exp);
       }
     }
     games.set(e.id, g);
@@ -12194,9 +12291,11 @@ function typeSplitHtml(split, min, labels) {
   });
   return parts.join(" · ");
 }
+// The widest gap between two pick types he has enough games of.
 function typeSplitGap(split, min) {
-  if (!split || !split.carry || !split.utility || split.carry.n < min || split.utility.n < min) return null;
-  return (split.carry.w - split.carry.e) / split.carry.n - (split.utility.w - split.utility.e) / split.utility.n;
+  if (!split) return null;
+  const d = Object.values(split).filter(y => y.n >= min).map(y => (y.w - y.e) / y.n);
+  return d.length >= 2 ? Math.max(...d) - Math.min(...d) : null;
 }
 
 function renderPlayerProfiles() {
@@ -12368,8 +12467,8 @@ function renderPlayerProfiles() {
               return ` \u00B7 <span style="color:${col};" title="How far your rank for him sits above his ranked teammates' average in the same games (${c.carryN} games)">carry ${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}</span>`;
             })()}</div>
             ${(() => {
-              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry picks", utility: "utility picks" });
-              return h ? `<div style="font-size:11px;" title="Carry picks: champions Riot classes as fighters, mages, assassins or marksmen. Utility picks: tanks and supports. Wins against the Model Lab's pre-draft chance in the same games. At least 4 games of a type.">${h}</div>` : "";
+              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry", bruiser: "bruiser", utility: "utility" });
+              return h ? `<div style="font-size:11px;" title="Carry: champions Riot classes as mages, assassins or marksmen. Bruiser: fighters. Utility: tanks and supports. Wins against the Model Lab's pre-draft chance in the same games. At least 4 games of a type.">${h}</div>` : "";
             })()}
             ${(() => {
               const x = statOf(name);
@@ -12550,8 +12649,8 @@ function renderTeamDrafts() {
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
         <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${sub}</div>
         ${(() => { if (view === "coaches") return ""; const ts = champTypeSplits(); const sp = ts && ts.teams.get(resolveTeam(r.team) || r.team);
-          const h = typeSplitHtml(sp, 4, { utility: "utility-heavy drafts", carry: "carry-heavy drafts" });
-          return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Utility-heavy: 3 or more tanks/supports in the five; carry-heavy: 1 or none. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
+          const h = typeSplitHtml(sp, 4, { utility: "utility-heavy", bruiser: "bruiser-heavy", carry: "carry-heavy" });
+          return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Utility-heavy: 3 or more tanks/supports in the five; bruiser-heavy: 2 or more fighters; carry-heavy: 3 or more mages, assassins or marksmen. A draft can count in more than one. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
         ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games you've gone through with context; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
       <div class="td-num"><b style="color:${r.my == null ? "var(--muted)" : myColor(r.my)};">${fmtMy(r.my)}</b><span>${r.mine.length ? r.mine.length + "g" : (r.played ? "0 of " + r.played + "g" : "")}</span></div>
       <div class="td-num"><b style="color:${r.mo == null ? "var(--muted)" : moColor(r.mo)};">${fmtMo(r.mo)}</b><span>${r.model.length ? r.model.length + "g" : (edges ? "" : "loading")}</span></div>
@@ -27577,6 +27676,8 @@ function syncSettingsKeys() {
     firstSelChoice:  FS_CHOICE_KEY,
     closeness:       CLOSE_KEY,
     laneSolo:        SOLO_KEY,
+    champTypes:      CHAMP_TYPE_KEY,
+    gamePickTypes:   GAME_TYPE_KEY,
     hiddenLeagues:   HIDDEN_LEAGUES_KEY,
     // Import and repair status were kept per browser, so each device showed its
     // own version of "catching up" and redid work another had already done.
@@ -37564,6 +37665,7 @@ LAB.VARIANTS.push(
           <span>Player ratings · ${bo > 1 ? "series" + scoreTxt : "game"}${bo > 1 ? ` (per game ${pct(Math.max(main.p, 1 - main.p))} ${esc(main.p >= .5 ? a : b)})` : ""}</span>
           <span class="chip ${agree ? "agree" : "split"}">${agree ? "all models agree" : "models split"}</span></div>
         <div class="others">${others}</div>
+        ${marketsSection(e, main.p, bo, wA, wB, a, b)}
         ${h2hHtml}
         ${seriesHtml}
         ${draftHtml}
@@ -37580,6 +37682,136 @@ LAB.VARIANTS.push(
   }
 
   // Finished games of a live series, each with how the models called it beforehand.
+  // ── Series markets (from Mari): every final score, map handicaps and map
+  // totals from the per-game chance, as fair prices; beside them Polymarket's
+  // live prices for the same lines when the bettor has linked the match.
+  function seriesMarkets(p, bo, wA, wB) {
+    const need = Math.ceil(bo / 2), x = need - wA, y = need - wB;
+    if (x <= 0 || y <= 0) return null;
+    const C = (n, k) => { let c = 1; for (let i = 0; i < k; i++) c = c * (n - i) / (i + 1); return c; };
+    const scores = [];
+    for (let l = 0; l < y; l++) scores.push({ a: need, b: wB + l, p: C(x - 1 + l, l) * p ** x * (1 - p) ** l });   // A wins need–(wB+l)
+    for (let l = 0; l < x; l++) scores.push({ a: wA + l, b: need, p: C(y - 1 + l, l) * (1 - p) ** y * p ** l });   // B wins
+    const sum = f => scores.filter(f).reduce((t, s) => t + s.p, 0);
+    const lines = [];
+    for (const h of bo === 5 ? [1.5, 2.5] : [1.5]) {
+      lines.push({ k: `A-${h}`, label: t => `${t.a} −${h}`, p: sum(s => s.a - s.b > h) });
+      lines.push({ k: `B-${h}`, label: t => `${t.b} −${h}`, p: sum(s => s.b - s.a > h) });
+    }
+    for (const tot of bo === 5 ? [3.5, 4.5] : [2.5]) {
+      lines.push({ k: `O${tot}`, label: () => `Over ${tot} maps`, p: sum(s => s.a + s.b > tot) });
+      lines.push({ k: `U${tot}`, label: () => `Under ${tot} maps`, p: sum(s => s.a + s.b < tot) });
+    }
+    return { scores, lines };
+  }
+  const _pmMk = new Map();   // match id -> { at, lines: { key: price } }
+  async function pmSeriesPrices(matchId, a, b) {
+    const hit = _pmMk.get(matchId);
+    if (hit && Date.now() - hit.at < 5 * 60000) return hit;
+    const link = typeof _bot !== "undefined" && _bot && _bot.linkList ? _bot.linkList[matchId] : null;
+    if (!link || !link.event) return null;
+    const GW = "https://gateway.polymarket.us";
+    const ev = await fetch(`${GW}/v1/events/slug/${encodeURIComponent(link.event)}`).then(r => r.json()).catch(() => null);
+    const mk = (ev && (ev.event || ev).markets) || [];
+    const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    // Which of the two teams a question names: full name first, then the abbreviation as a word.
+    const teamIn = q => {
+      const nq = norm(q);
+      for (const t of link.teams || []) if (t.name && nq.includes(norm(t.name))) return t.code;
+      for (const t of link.teams || []) if (t.abbr && new RegExp(`\\b${t.abbr.replace(/[^A-Za-z0-9]/g, "")}\\b`, "i").test(q)) return t.code;
+      return null;
+    };
+    const side = code => code === a ? "A" : code === b ? "B" : null;
+    const out = { at: Date.now(), lines: {}, unread: [] };
+    const want = [];
+    for (const m of mk) {
+      if (m.closed) continue;
+      const q = String(m.question || m.title || "");
+      if (m.sportsMarketType === "esports_series_game_handicap") {
+        const h = Number((/([+−-]\s*\d+\.5)(?!\d)/.exec(q) || [])[1]?.replace(/\s/g, "").replace("−", "-"));
+        const sd = side(teamIn(q)), other = sd === "A" ? "B" : "A";
+        if (!sd || !isFinite(h) || !h) { out.unread.push(q); continue; }
+        // "X −1.5" Yes is X −1.5. "X +1.5" No is the other team −1.5.
+        want.push(h < 0 ? { m, yes: `${sd}-${-h}` } : { m, no: `${other}-${h}` });
+      } else if (m.sportsMarketType === "esports_series_total_games") {
+        const n = Number((/(\d+\.5)(?!\d)/.exec(q) || [])[1]);   // lines are always x.5; a bare digit could be a team name (T1)
+        const under = /\b(under|fewer|less than)\b/i.test(q), over = /\b(over|more than|at least)\b/i.test(q);
+        if (!isFinite(n) || under === over) { out.unread.push(q); continue; }
+        want.push(over ? { m, yes: `O${n}`, no: `U${n}` } : { m, yes: `U${n}`, no: `O${n}` });
+      }
+    }
+    for (const w of want.slice(0, 10)) {
+      const bbo = await fetch(`${GW}/v1/markets/${encodeURIComponent(w.m.slug)}/bbo`).then(r => r.json()).catch(() => null);
+      const md = bbo && bbo.marketData; if (!md) continue;
+      const v = x => x && x.value != null ? Number(x.value) : null;
+      const ask = v(md.bestAsk), bid = v(md.bestBid);
+      // Buying Yes costs the ask; buying No costs 1 − the best Yes bid.
+      if (w.yes && ask) out.lines[w.yes] = ask;
+      if (w.no && bid) out.lines[w.no] = 1 - bid;
+    }
+    _pmMk.set(matchId, out);
+    return out;
+  }
+  // Thunderpick prices you type in, per device, kept a week.
+  const TP_KEY = "draftlogger_tp_series_lines_v1";
+  const tpLoad = () => { try { return JSON.parse(localStorage.getItem(TP_KEY) || "{}"); } catch { return {}; } };
+  function tpSave(id, k, val) {
+    const all = tpLoad(), now = Date.now();
+    for (const [mid, r] of Object.entries(all)) if (now - (r._t || 0) > 7 * 86400000) delete all[mid];
+    const r = all[id] || (all[id] = {});
+    if (val) r[k] = val; else delete r[k];
+    r._t = now;
+    try { localStorage.setItem(TP_KEY, JSON.stringify(all)); } catch {}
+  }
+  const edgeHtml = (p, price) => { const e = (p - price) * 100; return `<b style="color:${e >= 0 ? "var(--green)" : "var(--red)"}">${e >= 0 ? "+" : ""}${e.toFixed(1)}</b>`; };
+  function marketsSection(e, pGame, bo, wA, wB, a, b) {
+    if (bo < 2 || pGame == null) return "";
+    const sm = seriesMarkets(pGame, bo, wA, wB); if (!sm) return "";
+    const id = String(e.match?.id || e.id), t = { a: esc(a), b: esc(b) };
+    const fair = p => p > 0.001 ? (1 / p).toFixed(2) : "–";
+    const tp = tpLoad()[id] || {};
+    const row = (k, label, p) => {
+      const o = Number(tp[k]);
+      return `<div class="lab">${label}</div><div class="pk">${pct(p, 1)}</div><div class="pc">fair ${fair(p)}
+        · TP <input class="tp-in" data-k="${k}" data-p="${p}" inputmode="decimal" value="${o > 1 ? o : ""}" placeholder="odds" style="width:52px;font-size:11px;padding:1px 4px">
+        <span class="tp-edge">${o > 1 ? edgeHtml(p, 1 / o) : ""}</span> <span class="pm-px" data-k="${k}"></span></div>`;
+    };
+    const sc = sm.scores.slice().sort((x, y) => y.p - x.p).map(s => row(`S${s.a}-${s.b}`, `${t.a} ${s.a}–${s.b} ${t.b}`, s.p)).join("");
+    const ln = sm.lines.filter(l => l.p > 0.0005 && l.p < 0.9995).map(l => row(l.k, l.label(t), l.p)).join("");
+    setTimeout(() => {
+      const box = document.querySelector(`details[data-k="mk:${CSS.escape(id)}"]`);
+      if (!box || box._wired) return; box._wired = true;
+      box.addEventListener("input", ev => {
+        const inp = ev.target.closest(".tp-in"); if (!inp) return;
+        const o = Number(inp.value.replace(",", "."));
+        tpSave(id, inp.dataset.k, o > 1 ? o : null);
+        inp.parentElement.querySelector(".tp-edge").innerHTML = o > 1 ? edgeHtml(Number(inp.dataset.p), 1 / o) : "";
+      });
+      const go = async () => {
+        if (!box.open || box._pm) return; box._pm = true;
+        const st = box.querySelector(".pm-status");
+        try {
+          const pm = await pmSeriesPrices(id, a, b);
+          if (!pm) { st.textContent = "No Polymarket prices: the bettor hasn't linked this match yet."; return; }
+          let n = 0;
+          box.querySelectorAll(".pm-px").forEach(sp => {
+            const px = pm.lines[sp.dataset.k]; if (!px) return; n++;
+            const p = Number(sp.parentElement.querySelector(".tp-in").dataset.p);
+            sp.innerHTML = `· PM ${(px * 100).toFixed(1)}¢ ${edgeHtml(p, px)}`;
+          });
+          const when = new Date(pm.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+          st.innerHTML = `${n ? `Polymarket prices read ${when}.` : "Polymarket has no handicap or total prices for this match right now."}${pm.unread.length ? `<br>Couldn't read ${pm.unread.length} Polymarket market${pm.unread.length > 1 ? "s" : ""}: ${pm.unread.map(esc).join(" · ")}` : ""}`;
+        } catch (err) { st.textContent = "Couldn't read Polymarket: " + err.message; }
+      };
+      box.addEventListener("toggle", go);
+      if (box.open) go();
+    }, 0);
+    return `<details style="margin-top:8px" data-k="mk:${esc(id)}"><summary>Series markets${wA || wB ? ` from ${wA}–${wB}` : ""}</summary>
+      <div class="tiny muted" style="margin:4px 0">From the per-game chance (${pct(Math.max(pGame, 1 - pGame))} ${esc(pGame >= .5 ? a : b)}) for each game left. Fair = decimal odds with no margin. Type Thunderpick's odds into TP to get the edge: the model's chance minus the price's, in points (green = value).</div>
+      <div class="others">${sc}</div>
+      <div class="others" style="margin-top:6px">${ln}</div>
+      <div class="tiny muted pm-status" style="margin-top:4px">${typeof bettorUrl === "function" && bettorUrl() ? "Reading Polymarket's prices when this opens…" : "Connect the bettor to see Polymarket's prices beside these."}</div></details>`;
+  }
   function seriesSection(e, R) {
     const s = state.series.get(e.match?.id || e.id);
     if (!s || !s.rows.length) return "";
@@ -37824,6 +38056,8 @@ let _rvCache = null;
     origStatus: () => (state.run && state.run.orig) || null,
     gamePick,
     seriesProb: (p, bo) => LAB.seriesProb(p, bo),
+    seriesMarkets: (p, bo, a, b) => seriesMarkets(p, bo, a || 0, b || 0),
+    marketsSection: (e, p, bo, wA, wB, a, b) => marketsSection(e, p, bo, wA, wB, a, b),
     // Per game: the champion model's win chance for blue minus the player
     // model's (same games, each predicted before it was played).
     whyNoDraft: id => LAB.noDraftWhy.get(id) || null,
