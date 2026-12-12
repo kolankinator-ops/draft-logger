@@ -2767,7 +2767,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.11-b263";
+const BUILD_VERSION = "2026.12.11-b264";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -26326,6 +26326,7 @@ function renderLogLab() {
       <div style="width:${(p * 100).toFixed(1)}%;background:rgba(91,140,255,.35);display:flex;align-items:center;padding-left:8px;">${B} ${pc(p)}</div>
       <div style="flex:1;background:rgba(255,91,91,.28);display:flex;align-items:center;justify-content:flex-end;padding-right:8px;">${pc(1 - p)} ${Rd}</div></div>
     ${draftJudgeHtml(draftJudgeOf(r), B, Rd, false)}
+    ${r.range ? `<div style="font-size:11px;color:var(--muted);margin-top:6px;" title="How sure the player model is: how well the ten ratings are pinned down by games played, plus, across regions, how many international games connect the two leagues.">${B} ${r.range.note}</div>` : ""}
     ${r.slump && r.slump.pts >= 0.5 ? `<div style="font-size:11px;color:var(--yellow);margin-top:6px;">${r.slump.side === "blue" ? B : Rd} played an international ${Math.max(0, Math.round((Date.now() - Date.parse(r.slump.since)) / 864e5))} days ago: the model takes ${r.slump.pts.toFixed(1)} points off them (teams have done worse than expected for three weeks after one).</div>` : ""}
     <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);margin-top:6px;">
       <span>Player ratings \u00B7 this game \u00B7 ${accTxt("players")}</span>
@@ -36945,7 +36946,7 @@ const LAB = (() => {
     return { all, noOE, results };
   }
 
-  return { clean, noDraftWhy, stripTag, champKey, PlayerRatings, TeamElo, TeamRecord, AlwaysBlue, VARIANTS, walk, score, calibration, seriesProb, runAll, MAJORS, INTERNATIONAL };
+  return { clean, noDraftWhy, stripTag, champKey, PlayerRatings, TeamElo, TeamRecord, AlwaysBlue, VARIANTS, walk, score, calibration, seriesProb, runAll, MAJORS, INTERNATIONAL, isIntlGame };
 })();
 if (typeof module !== "undefined") module.exports = LAB;
 
@@ -38164,7 +38165,7 @@ LAB.VARIANTS.push(
       cards.push(`<div class="card">${head}
         <div class="bar"><div class="a" style="width:${(sA * 100).toFixed(1)}%">${pct(sA)}</div><div class="b">${pct(1 - sA)}</div></div>
         <div class="tiny muted" style="margin-top:6px;display:flex;justify-content:space-between;gap:8px">
-          <span>Player ratings · ${bo > 1 ? "series" + scoreTxt : "game"}${bo > 1 ? ` (per game ${pct(Math.max(main.p, 1 - main.p))} ${esc(main.p >= .5 ? a : b)})` : ""}</span>
+          <span>Player ratings · ${bo > 1 ? "series" + scoreTxt : "game"}${bo > 1 ? ` (per game ${pct(Math.max(main.p, 1 - main.p))} ${esc(main.p >= .5 ? a : b)})` : ""}${(() => { try { const rg = probRange(rA.players, rB.players, a, b, main.p); if (!rg) return ""; const fav = main.p >= .5; const lo = fav ? rg.lo : 1 - rg.hi, hi = fav ? rg.hi : 1 - rg.lo; return ` · <span title="${rangeNote(rg).replace(/"/g, "&quot;")}">per game ${Math.round(lo * 100)}–${Math.round(hi * 100)}%${rg.cross ? " · cross-region" : ""}</span>`; } catch (err) { return ""; } })()}</span>
           <span class="chip ${agree ? "agree" : "split"}">${agree ? "all models agree" : "models split"}</span></div>
         <div class="others">${others}</div>
         ${marketsSection(e, main.p, bo, wA, wB, a, b)}
@@ -38602,6 +38603,64 @@ LAB.VARIANTS.push(
     for (const [k, v] of R.roster) if (String(k).toUpperCase() === up) return v;
     return null;
   }
+  // ── How sure the player model is (from Mari) ───────────────────────────────
+  // The spread on a win chance, as an 80% range. Two parts: how well each of
+  // the ten ratings is pinned down (games played, the same measure as the
+  // Rosters what-if), and, when the teams' home leagues differ, how well the
+  // gap between those leagues is pinned down by international games between
+  // them (directly, or through a third league), older events counting less.
+  let _gapCache = null;
+  function leagueGapVar(LA, LB) {
+    const R = state.run, pre = R && R.results.find(r => r.id === "players");
+    if (!pre || !pre.games || !pre.preds || typeof teamHomeLeagueAll !== "function") return null;
+    if (!_gapCache || _gapCache.run !== R) {
+      const info = new Map(), now = Date.now(), home = new Map();
+      const h = t => { if (!home.has(t)) { let l = null; try { l = teamHomeLeagueAll(t); } catch (e) {} home.set(t, l); } return home.get(t); };
+      for (const g of pre.games) {
+        if (!LAB.isIntlGame(g)) continue;
+        const a = h(g.blue_team), b = h(g.red_team), q = pre.preds.get(g.id);
+        if (!a || !b || a === b || q == null) continue;
+        const age = Math.max(0, (now - Date.parse(g.date || 0)) / (365 * 864e5));
+        const w = q * (1 - q) * Math.pow(0.5, age), k = [a, b].sort().join("|");
+        info.set(k, (info.get(k) || { w: 0, n: 0 })), info.get(k).w += w, info.get(k).n++;
+      }
+      _gapCache = { run: R, info };
+    }
+    const I = _gapCache.info, get = (x, y) => I.get([x, y].sort().join("|")) || { w: 0, n: 0 };
+    const d = get(LA, LB);
+    let inv = d.w, n = d.n;                                   // direct games
+    const leagues = new Set([...I.keys()].flatMap(k => k.split("|")));
+    for (const L of leagues) {                                // through a third league, as a second path
+      if (L === LA || L === LB) continue;
+      const a = get(LA, L), b = get(L, LB);
+      if (a.w > 0 && b.w > 0) inv += 1 / (1 / a.w + 1 / b.w);
+    }
+    return { v: inv > 0 ? 1 / inv : 1, n, inv };
+  }
+  function probRange(bp, rp, blueTeam, redTeam, p) {
+    const R = state.run, pre = R && R.results.find(r => r.id === "players");
+    if (!pre || !pre.model || p == null || !window.labApi || !labApi.ratingVar) return null;
+    const sc = pre.model.scale;
+    let pv = 0, thin = 0;
+    for (const [list, t] of [[bp, blueTeam], [rp, redTeam]]) for (const x of list) {
+      const v = labApi.ratingVar(x, t, ""); if (v == null) return null;
+      pv += v; if ((pre.model.n.get(LAB.stripTag(x, [t])) || 0) < 15) thin++;
+    }
+    let v = sc * sc * pv / 25, gap = null;
+    let LA = null, LB = null; try { LA = teamHomeLeagueAll(blueTeam); LB = teamHomeLeagueAll(redTeam); } catch (e) {}
+    if (LA && LB && LA !== LB) { gap = leagueGapVar(LA, LB); if (gap) v += gap.v; }
+    const sd = Math.sqrt(v), z = Math.log(p / (1 - p)), s = x => 1 / (1 + Math.exp(-x));
+    return { lo: s(z - 1.2816 * sd), hi: s(z + 1.2816 * sd), sd, thin, cross: gap ? { a: LA, b: LB, games: gap.n, thinGap: gap.v > 0.15 } : null };
+  }
+  function rangeNote(rg, short) {
+    if (!rg) return "";
+    const why = [];
+    if (rg.cross) why.push(rg.cross.games ? `${esc(rg.cross.a)} vs ${esc(rg.cross.b)} rests on ${rg.cross.games} international game${rg.cross.games === 1 ? "" : "s"}` : `${esc(rg.cross.a)} and ${esc(rg.cross.b)} have never met at an international`);
+    if (rg.thin) why.push(`${rg.thin} player${rg.thin === 1 ? "" : "s"} with under 15 games`);
+    const w = (rg.hi - rg.lo) * 100;
+    const word = w < 12 ? "firm" : w < 22 ? "fair" : "loose";
+    return short ? `range ${Math.round(rg.lo * 100)}–${Math.round(rg.hi * 100)}%` : `80% range ${Math.round(rg.lo * 100)}–${Math.round(rg.hi * 100)}% (${word})${why.length ? " · " + why.join(" · ") : ""}`;
+  }
   function gamePick(o) {
     const R = state.run; if (!R) return null;
     const tags = [o.blueTeam, o.redTeam];
@@ -38652,7 +38711,9 @@ LAB.VARIANTS.push(
     // How each model has done since the settings stopped being tuned, for the panel.
     const acc = {};
     for (const r of R.results) { const sc = LAB.score(pairsFor(r, UNTUNED_FROM)); if (isFinite(sc.acc)) acc[r.id] = sc; }
-    return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc, slump,
+    let range = null;
+    try { if (main && main.p != null) { range = probRange(bp, rp, g.blue_team, g.red_team, main.p); if (range) range.note = rangeNote(range); } } catch (e) {}
+    return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc, slump, range,
       rosters: { blue: bp.map(h => R.all.display.get(h) || h), red: rp.map(h => R.all.display.get(h) || h) },
       fromLive: { blue: five(o.bluePlayers), red: five(o.redPlayers) } };
   }
