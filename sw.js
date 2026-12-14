@@ -4,7 +4,7 @@
 // which is what makes the browser treat this file as new and run the update
 // cycle. A fixed version string means the browser byte-compares, sees no
 // change, and never updates anything.
-const VERSION = "1797216534129";
+const VERSION = "1797219126684";
 const CACHE   = "draft-logger-" + VERSION;
 
 const ASSETS = [
