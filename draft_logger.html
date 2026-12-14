@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.14-b291";
+const BUILD_VERSION = "2026.12.14-b295";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -3321,6 +3321,42 @@ async function fixEventSides(det) {
 // champions came from the game itself and are right; the team names swap, and
 // the result flips with them so the same team keeps the win. A result that was
 // only worked out (not certain) is marked for the series to be read again.
+// Riot gives most LCK CL teams their LCK parent's code (KT, DK, HLE, NS, BRO,
+// BFX, DNS, KRX), so a CL game read as an LCK game between the main teams, and
+// the main team's roster picked up its CL players (KT starting the roster page
+// with its CL lineup). In CL games, a team that shares its code with an LCK
+// team becomes "<code> CL". LCK Academy Series games that came in labelled
+// "LCK" move to their own league, "LCK AS". Runs on start and before every
+// import pass, so 2027's games are put right as they arrive; it never touches
+// a game twice.
+function repairTierTwoLabels() {
+  if (isTestCopy()) return 0;
+  const all = loadBulkEntries(); if (!all.length) return 0;
+  const isAS = e => /^LCK AS\b|Academy Series/i.test(String(e.eventContext || "")) && resolveLeague(e.league || "") === "LCK";
+  const lckCodes = new Set();
+  for (const e of all) if (resolveLeague(e.league || "") === "LCK" && !isAS(e)) for (const t of [e.blueTeam, e.redTeam]) lckCodes.add(String(t || "").toUpperCase());
+  const now = Date.now(); let n = 0; const moved = [];
+  const out = all.map(e => {
+    let x = e;
+    if (isAS(e)) x = { ...e, league: "LCK AS", updatedAt: now };
+    if (resolveLeague(x.league || "") === "LCK CL") for (const side of ["blueTeam", "redTeam"]) {
+      const t = String(x[side] || "");
+      if (t && lckCodes.has(t.toUpperCase())) { if (x === e) x = { ...e }; x[side] = t + " CL"; x.updatedAt = now; }
+    }
+    if (x !== e) { n++; if (x.blueTeam !== e.blueTeam || x.redTeam !== e.redTeam) moved.push([gameKey(e), gameKey(x)]); }
+    return x;
+  });
+  if (n) {
+    // Your draft reads are filed under date + teams + game number: carry them over.
+    if (moved.length) {
+      const ann = loadAnnotations(); let m = 0;
+      for (const [a, b] of moved) if (ann[a] && !ann[b]) { ann[b] = ann[a]; delete ann[a]; m++; }
+      if (m) { localStorage.setItem(ANNOTATIONS_KEY, JSON.stringify(ann)); try { requestSync(); } catch (e) {} }
+    }
+    saveBulkToDB(out); try { invalidateDerivedCaches(); } catch (e) {} try { requestBulkSync(); } catch (e) {}
+  }
+  return n;
+}
 function repairSwappedSides() {
   const bulk = loadBulkEntries();
   let n = 0;
@@ -4295,7 +4331,7 @@ const DEFAULT_TIER_ASSIGNMENTS = {
   // C — Regional ERLs (continued)
   "VCS": "C", "LJL": "C", "LLA": "C", "Ultraliga": "C", "Rift Legends": "C",
   // D — Developing, academy and small regional leagues
-  "Circuito Desafiante": "D", "LCO": "D", "LIT": "D", "EBL": "D", "Hitpoint Masters": "D",
+  "Circuito Desafiante": "D", "LCK AS": "D", "LCO": "D", "LIT": "D", "EBL": "D", "Hitpoint Masters": "D",
   "Arabian League": "D", "LPLOL": "D", "Hellenic Legends": "D", "Road of Legends": "D",
   "Elite Series": "D", "LFL Division 2": "D", "LRN": "D", "LRS": "D", "LAS": "D", "LLN": "D",
   "ROL": "D", "HW": "D", "GLL": "D", "PGN": "D", "NEXO": "D", "SL": "D", "DDH": "D",
@@ -4351,7 +4387,7 @@ function resolveLeague(league) {
     Object.entries(LEAGUE_ALIASES).forEach(([n, c]) => add(n, c));
     Object.entries(INTL_CODE_NAMES).forEach(([code, name]) => add(code, name));
     [["LCK Challengers", "LCK CL"], ["LCK Challengers League", "LCK CL"], ["LCKCL", "LCK CL"],
-     ["LCK Academy", "LCK CL"], ["LCK Academy Series", "LCK CL"],
+     ["LCK Academy", "LCK CL"], ["LCK Academy Series", "LCK AS"],
      ["La Ligue Française", "LFL"], ["Ligue Française de League of Legends", "LFL"],
      ["North American Challengers League", "NACL"], ["LVP SL", "LES"],
      ["Liga Española de League of Legends", "LES"], ["Northern League of Legends Championship", "NLC"],
@@ -4638,6 +4674,59 @@ function intlLevelsByLeague() {
   return rows.map(x => ({ ...x, gap: x.avg - top, tier: leagueLevel(x.league) }));
 }
 
+// ── Regional weights ─────────────────────────────────────────────────────────
+// How strongly the tier list sets where a league's players start in the Model
+// Lab (rating points per tier-list rank point). Picked by the international-
+// games test below and kept per device; 0.25 until the test has been applied.
+const REGIONAL_KEY = "draftlogger_regional_k_v1";
+function regionalK() { const raw = localStorage.getItem(REGIONAL_KEY); const v = Number(raw); return raw != null && isFinite(v) ? v : 0.25; }
+// Each strength tried on the same games, walked forward; scored on
+// international games only (where leagues meet), plus all games as a check.
+function regionalTest() {
+  if (typeof LAB === "undefined" || !(window.labApi && labApi.ready() && labApi.cleanGames)) return null;
+  const games = labApi.cleanGames(); if (!games || games.length < 200) return null;
+  const KS = [0, 0.1, 0.25, 0.4, 0.6, 0.8];
+  const rows = KS.map(k => {
+    const m = new LAB.PlayerRatings(k ? { prior: lg => k * leagueLevel(lg) } : {});
+    const intl = [], all = [];
+    for (const g of games) { const p = m.predict(g); (LAB.isIntlGame(g) ? intl : all).push([g, p]); m.learn(g, p); }
+    return { k, intl: LAB.score(intl), all: LAB.score(all.concat(intl)), lm: m.lm };
+  });
+  const best = rows.filter(r => r.intl.n).sort((a, b) => a.intl.logloss - b.intl.logloss)[0] || rows[0];
+  return { rows, best };
+}
+function regionalHtml() {
+  const T = regionalTest();
+  if (!T) return `<div class="tiny muted">Waiting for the Model Lab to finish training (open it once on this device).</div>`;
+  const pc = x => isFinite(x) ? (x * 100).toFixed(1) + "%" : "–";
+  const best = T.best, plain = T.rows[0];
+  const lgStats = new Map(), seen = new Map();
+  for (const g of labApi.cleanGames()) {
+    const intl = LAB.isIntlGame(g);
+    if (!intl) for (const p of [...g.blue, ...g.red]) { const s = seen.get(p) || new Set(); s.add(g.league); seen.set(p, s); }
+    else for (const t of [g.blue_team, g.red_team]) { const home = labApi.homeLeague(t); if (home) { const x = lgStats.get(home) || { intl: 0, moved: 0 }; x.intl++; lgStats.set(home, x); } }
+  }
+  for (const [, ls] of seen) if (ls.size > 1) for (const lg of ls) { const x = lgStats.get(lg) || { intl: 0, moved: 0 }; x.moved++; lgStats.set(lg, x); }
+  const lgs = [...best.lm.entries()].filter(([lg]) => !LAB.INTERNATIONAL.has(lg)).map(([lg, v]) => ({ lg, now: v, start: best.k * leagueLevel(lg), ...(lgStats.get(lg) || { intl: 0, moved: 0 }) }))
+    .filter(x => x.intl || x.moved >= 3).sort((a, b) => b.now - a.now).slice(0, 24);
+  const top = lgs.length ? lgs[0].now : 0;
+  const testRows = T.rows.map(r => `<tr${r === best ? ' style="font-weight:700;"' : ""}><td>${r.k === 0 ? "Off (every league level)" : r.k}</td><td style="text-align:right;">${r.intl.n}</td><td style="text-align:right;">${pc(r.intl.acc)}</td><td style="text-align:right;">${isFinite(r.intl.logloss) ? r.intl.logloss.toFixed(4) : "–"}</td><td style="text-align:right;">${pc(r.all.acc)}</td></tr>`).join("");
+  const apply = best.k !== regionalK() ? `<button class="btn btn-primary" style="font-size:11.5px;padding:5px 9px;margin-top:6px;" onclick="localStorage.setItem(REGIONAL_KEY, '${best.k}'); if (window.labApi && labApi.refresh) labApi.refresh(); this.textContent='Set — the Model Lab is retraining';">Use ${best.k} in the regional-weights variant</button>` : `<div class="tiny muted" style="margin-top:6px;">The Model Lab's regional-weights variant already uses the best strength (${best.k}).</div>`;
+  return `<div class="tiny muted" style="line-height:1.6;margin-bottom:6px;">The Model Lab's "regional weights" variant starts each league's players from your tier list instead of level with everyone, then lets international games and players moving between leagues move it. Tested on international games, the only games where leagues meet:</div>
+    <table style="width:100%;font-size:12px;border-collapse:collapse;"><tr class="tiny muted"><th style="text-align:left;">Strength</th><th style="text-align:right;">Intl games</th><th style="text-align:right;">Right</th><th style="text-align:right;">Log loss</th><th style="text-align:right;">All games right</th></tr>${testRows}</table>
+    <div class="tiny" style="margin-top:6px;line-height:1.6;">${best.k === 0 ? "Starting from your tier list doesn't help on international games yet; every league starting level does as well." : `Best on international games: <b>${best.k}</b> (log loss ${best.intl.logloss.toFixed(4)} against ${plain.intl.logloss.toFixed(4)} with every league level; lower is better).`}</div>${apply}
+    <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin:10px 0 4px;">EACH LEAGUE'S WEIGHT NOW (AT ${best.k})</div>
+    ${lgs.map(x => `<div style="display:grid;grid-template-columns:minmax(0,1fr) 56px 64px minmax(0,1.5fr);gap:6px;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;align-items:baseline;">
+        <b>${drEsc(x.lg)}</b><span style="text-align:right;">${Math.abs(x.now - top) < 0.005 ? "top" : (x.now - top).toFixed(2)}</span><span style="text-align:right;color:var(--muted);">from ${x.start.toFixed(2)}</span>
+        <span class="tiny muted">${x.intl ? `${x.intl} intl game${x.intl === 1 ? "" : "s"}` : "no intl games"}${x.moved ? ` · ${x.moved} player${x.moved === 1 ? "" : "s"} who also played elsewhere` : ""}</span></div>`).join("")}
+    <div class="tiny muted" style="margin-top:6px;line-height:1.6;">"Now" is the league's average player in the model against the top league; "from" is where your tier list started it. Your tiers themselves don't change.</div>`;
+}
+function regionalShell() {
+  return `<div class="card"><div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">REGIONAL WEIGHTS (MODEL LAB)</div>
+    <details ontoggle="if (this.open) { const b = this.querySelector('.rw-body'); b.textContent = 'Testing…'; setTimeout(() => { try { b.innerHTML = regionalHtml(); } catch (e) { b.textContent = 'Couldn’t run: ' + e.message; } }, 30); }">
+    <summary style="cursor:pointer;font-size:12.5px;">Each league's weight in the Model Lab, tested on international games</summary><div class="rw-body" style="margin-top:8px;"></div></details></div>`;
+}
+
 // League levels from the players themselves. For each player who reached an
 // international event in a season: his average rank there (against the world)
 // minus his average rank at home that season (against his own league). The
@@ -4876,6 +4965,7 @@ function suggestTiers() {
   const fmt1 = v => (v > 0.005 ? "+" : v < -0.005 ? "−" : "±") + Math.abs(v).toFixed(2);
   let pLevels = ""; try { pLevels = playerLevelsHtml(); } catch (e) { logAppError("render", e.message, "playerLevelsHtml"); }
   try { pLevels += talentConcentrationHtml(); } catch (e) { logAppError("render", e.message, "talentConcentrationHtml"); }
+  try { pLevels += regionalShell(); } catch (e) { logAppError("render", e.message, "regionalShell"); }
   const levelHtml = pLevels + (levels.length >= 2 ? `
       <div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">
         YOUR RANKS AT INTERNATIONAL EVENTS, BY REGION</div>` +
@@ -10185,11 +10275,23 @@ function setFsChoice(id, v) {
 function mhFsChoice(id, v) { setFsChoice(id, v); mhRepaint(id); }
 function fsTook(chooser, first) { return !chooser || !first ? null : chooser === first ? "first pick" : "side"; }
 // The game before this one in the same series (same day, same two teams).
+// Indexed by day, team pair and game number (rebuilt when the games change), so
+// asking for a game's previous game doesn't scan every stored game each time.
+let _fsPrevIdx = null;
 function fsPrevGame(e) {
   const n = Number(e.gameNumber) || 0; if (n < 2) return null;
+  const all = loadAllGameDataWithPreseason();
+  if (!_fsPrevIdx || _fsPrevIdx.k !== _allGamesKey || _fsPrevIdx.n !== all.length) {
+    const m = new Map();
+    for (const x of all) {
+      const g = Number(x.gameNumber) || 0; if (!g) continue;
+      const k = String(x.date || "").slice(0, 10) + "|" + [teamKey(x.blueTeam), teamKey(x.redTeam)].sort().join("~") + "|" + g;
+      if (!m.has(k)) m.set(k, x);
+    }
+    _fsPrevIdx = { k: _allGamesKey, n: all.length, m };
+  }
   const day = String(e.date || "").slice(0, 10), pair = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
-  return loadAllGameDataWithPreseason().find(x => String(x.date || "").slice(0, 10) === day && Number(x.gameNumber) === n - 1 &&
-    [teamKey(x.blueTeam), teamKey(x.redTeam)].sort().join("~") === pair) || null;
+  return _fsPrevIdx.m.get(day + "|" + pair + "|" + (n - 1)) || null;
 }
 // { side, how: "you" | "rule" } or null when it's still to enter.
 function fsChooserOf(e, store) {
@@ -12524,6 +12626,133 @@ function propLine(d, step = 1) {
   }
   return best ? best.L : 0.5;
 }
+// ── Season simulator, stage 1: standings odds ──────────────────────────────
+// Plays out the rest of a league's regular season thousands of times from
+// Riot's schedule and the Model Lab's game chances (each game drawn on its own,
+// so Bo1/Bo3/Bo5 all work), and gives each team's chance of every finishing
+// place, top 2 and the playoffs. Updates whenever a result comes in.
+// Ranking: match wins, then game difference, then a coin flip, which is not
+// every league's full tiebreak; the playoff line is per league and editable.
+const SIM_KEY = "draftlogger_season_sim_v1";
+const SIM_LEAGUE_RE = /^(lck|lpl|lec|lcs|lta.*|lcp|cblol.*)$/i;
+const SIM_POST_RE = /playoff|final|knockout|bracket|qualif|play-?in|promotion|regional|gauntlet|semifinal|quarterfinal|decider|tiebreak/i;
+let _simSched = null, _simBusy = false;
+function simState() { try { return JSON.parse(localStorage.getItem(SIM_KEY) || "{}"); } catch (e) { return {}; } }
+function simSave(st) { try { localStorage.setItem(SIM_KEY, JSON.stringify(st)); } catch (e) {} }
+async function simFetch(force) {
+  if (_simBusy) return;
+  if (!force && _simSched && Date.now() - _simSched.at < 30 * 60000) return;
+  _simBusy = true;
+  try {
+    const leagues = ((await apiGet("/getLeagues")).data?.leagues || []).filter(l => SIM_LEAGUE_RE.test(l.slug || ""));
+    const byLeague = {};
+    for (const lg of leagues) {
+      const evs = [];
+      let token = null;
+      for (const dir of ["older", "newer"]) {
+        token = null;
+        for (let i = 0; i < 8; i++) {
+          const params = { leagueId: lg.id }; if (token) params.pageToken = token;
+          const d = (await apiGet("/getSchedule", params)).data?.schedule; if (!d) break;
+          for (const ev of d.events || []) if (ev.type === "match" && ev.match && !evs.some(x => x.match.id === ev.match.id)) evs.push(ev);
+          token = d.pages?.[dir]; if (!token) break;
+          const ts = (d.events || []).map(e => Date.parse(e.startTime || "")).filter(Boolean);
+          if (dir === "older" && ts.length && Math.min(...ts) < Date.now() - 200 * 864e5) break;
+          if (dir === "newer" && ts.length && Math.max(...ts) > Date.now() + 200 * 864e5) break;
+        }
+      }
+      if (evs.length) byLeague[lg.name] = evs;
+    }
+    _simSched = { at: Date.now(), byLeague };
+  } catch (e) { _simSched = _simSched || { at: Date.now(), byLeague: {}, err: String(e.message || e) }; }
+  finally { _simBusy = false; }
+}
+// The current regular season: league-stage matches after the last gap of three
+// weeks or more, in the latest stretch that still has matches to play (or the
+// latest one, once it's over).
+function simSplit(evs) {
+  const reg = evs.filter(e => !SIM_POST_RE.test(e.blockName || "") && e.startTime)
+    .sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
+  if (!reg.length) return null;
+  const runs = []; let cur = [];
+  for (const e of reg) {
+    if (cur.length && Date.parse(e.startTime) - Date.parse(cur[cur.length - 1].startTime) > 21 * 864e5) { runs.push(cur); cur = []; }
+    cur.push(e);
+  }
+  runs.push(cur);
+  return runs.find(r => r.some(e => e.state !== "completed")) || runs[runs.length - 1];
+}
+function simGameP(a, b, league) {
+  try {
+    if (!(window.labApi && labApi.ready())) return 0.5;
+    const x = labApi.gamePick({ blueTeam: a, redTeam: b, league }), y = labApi.gamePick({ blueTeam: b, redTeam: a, league });
+    const p1 = x && x.main && x.main.p, p2 = y && y.main && y.main.p;
+    if (p1 == null || p2 == null) return 0.5;
+    return Math.min(0.97, Math.max(0.03, (p1 + (1 - p2)) / 2));
+  } catch (e) { return 0.5; }
+}
+function simRun(league, evs, spots, RUNS) {
+  const split = simSplit(evs); if (!split) return null;
+  const teams = new Map();
+  const T = code => { if (!teams.has(code)) teams.set(code, { code, w: 0, l: 0, gd: 0, place: [], top2: 0, po: 0, first: 0, ew: 0 }); return teams.get(code); };
+  const left = [];
+  for (const ev of split) {
+    const [A, B] = ev.match.teams || []; if (!A || !B || !A.code || !B.code || A.code === "TBD" || B.code === "TBD") continue;
+    const a = T(A.code), b = T(B.code), bo = Number(ev.match.strategy?.count) || 1;
+    if (ev.state === "completed") {
+      const wa = Number(A.result?.gameWins) || 0, wb = Number(B.result?.gameWins) || 0;
+      if (wa === wb) continue;
+      (wa > wb ? a : b).w++; (wa > wb ? b : a).l++; a.gd += wa - wb; b.gd += wb - wa;
+    } else left.push({ a: A.code, b: B.code, bo, p: simGameP(A.code, B.code, league), when: ev.startTime });
+  }
+  const list = [...teams.values()]; if (list.length < 2) return null;
+  const n = list.length;
+  for (const t of list) t.place = new Array(n).fill(0);
+  for (let r = 0; r < RUNS; r++) {
+    const w = new Map(list.map(t => [t.code, [t.w, t.gd, Math.random()]]));
+    for (const m of left) {
+      const need = Math.floor(m.bo / 2) + 1; let ga = 0, gb = 0;
+      while (ga < need && gb < need) { if (Math.random() < m.p) ga++; else gb++; }
+      const A = w.get(m.a), B = w.get(m.b);
+      if (ga > gb) A[0]++; else B[0]++;
+      A[1] += ga - gb; B[1] += gb - ga;
+    }
+    const order = list.map(t => [t, w.get(t.code)]).sort((x, y) => y[1][0] - x[1][0] || y[1][1] - x[1][1] || y[1][2] - x[1][2]);
+    order.forEach(([t, v], i) => { t.place[i]++; if (i === 0) t.first++; if (i < 2) t.top2++; if (i < spots) t.po++; t.ew += v[0]; });
+  }
+  for (const t of list) { t.place = t.place.map(x => x / RUNS); t.first /= RUNS; t.top2 /= RUNS; t.po /= RUNS; t.ew /= RUNS; }
+  list.sort((x, y) => y.ew - x.ew || y.first - x.first);
+  const from = split[0].startTime.slice(0, 10), to = split[split.length - 1].startTime.slice(0, 10);
+  return { league, list, left: left.length, played: split.length - left.length, from, to, spots, next: left.slice().sort((a, b) => String(a.when).localeCompare(String(b.when)))[0] || null };
+}
+const SIM_SPOTS_DEFAULT = { LCK: 6, LPL: 10, LEC: 8, LCS: 6, "LTA North": 6, "LTA South": 6, LCP: 6 };
+async function simRender(force) {
+  const el = document.getElementById("sim-body"); if (!el) return;
+  if (!_simSched || force) { el.innerHTML = `<div class="tiny muted">Getting the schedule from Riot\u2026</div>`; await simFetch(force); }
+  const names = Object.keys(_simSched?.byLeague || {}).sort();
+  if (!names.length) { el.innerHTML = `<div class="tiny muted">Couldn't get the schedule from Riot${_simSched && _simSched.err ? ": " + drEsc(_simSched.err) : ""}. Try again in a minute.</div>`; return; }
+  const st = simState(); const league = names.includes(st.league) ? st.league : (names.includes("LCK") ? "LCK" : names[0]);
+  const spots = Number((st.spots || {})[league]) || SIM_SPOTS_DEFAULT[league] || 6;
+  const R = simRun(league, _simSched.byLeague[league], spots, 5000);
+  const pc = x => x >= 0.995 ? "100%" : x <= 0.005 ? (x > 0 ? "<1%" : "0%") : Math.round(x * 100) + "%";
+  const head = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+      <select onchange="(()=>{const s=simState();s.league=this.value;simSave(s);simRender();})()" style="font-size:12px;padding:5px 8px;">${names.map(n => `<option${n === league ? " selected" : ""}>${drEsc(n)}</option>`).join("")}</select>
+      <label class="tiny muted">Playoff spots <input type="number" min="1" max="16" value="${spots}" style="width:52px;font-size:12px;padding:4px;" onchange="(()=>{const s=simState();s.spots=s.spots||{};s.spots['${drEsc(league)}']=Number(this.value)||1;simSave(s);simRender();})()"></label>
+      <button class="btn btn-ghost" style="font-size:11px;padding:4px 8px;" onclick="simRender(true)">Refresh</button></div>`;
+  if (!R) { el.innerHTML = head + `<div class="tiny muted">No regular-season matches for ${drEsc(league)} on Riot's schedule yet.</div>`; return; }
+  const rows = R.list.map(t => `<tr><td><b>${drEsc(t.code)}</b></td><td style="text-align:right;">${t.w}-${t.l}</td><td style="text-align:right;">${t.ew.toFixed(1)}</td><td style="text-align:right;">${pc(t.first)}</td><td style="text-align:right;">${pc(t.top2)}</td><td style="text-align:right;">${pc(t.po)}</td>
+      <td><div style="display:flex;gap:1px;">${t.place.map((x, i) => `<span title="${i + 1}${i === 0 ? "st" : i === 1 ? "nd" : i === 2 ? "rd" : "th"}: ${pc(x)}" style="flex:1;height:12px;min-width:4px;background:rgba(120,170,255,${Math.min(1, x * 1.6).toFixed(2)});${i === R.spots - 1 ? "border-right:2px solid var(--yellow);" : ""}"></span>`).join("")}</div></td></tr>`).join("");
+  const post = `${league} ${R.from.slice(0, 4)} odds (my model, ${R.left} matches left): ` + R.list.slice(0, 6).map(t => `${t.code} ${pc(t.first)} 1st`).join(" \u00B7 ");
+  el.innerHTML = head + `<div class="tiny muted" style="margin-bottom:6px;">${R.from} to ${R.to} \u00B7 ${R.played} played, ${R.left} to play \u00B7 5,000 run-throughs with the Model Lab's chances${R.left ? "" : " \u00B7 finished"}</div>
+    <div style="overflow-x:auto;"><table style="width:100%;font-size:12px;border-collapse:collapse;"><tr class="tiny muted"><th style="text-align:left;">Team</th><th style="text-align:right;">Now</th><th style="text-align:right;">Exp. W</th><th style="text-align:right;">1st</th><th style="text-align:right;">Top 2</th><th style="text-align:right;">Playoffs</th><th style="text-align:left;padding-left:6px;">Each place (yellow line = playoff cut)</th></tr>${rows}</table></div>
+    <div class="tiny muted" style="margin-top:6px;line-height:1.5;">Ties are split by game difference, then at random, not by each league's full tiebreak rules. Check the playoff spots against the ${drEsc(league)} format.</div>
+    <div style="display:flex;gap:6px;margin-top:6px;"><input readonly value="${drEsc(post)}" style="flex:1;font-size:11px;padding:5px;" onclick="this.select()"><button class="btn btn-ghost" style="font-size:11px;padding:4px 8px;" onclick="navigator.clipboard && navigator.clipboard.writeText(this.previousElementSibling.value)">Copy for posting</button></div>`;
+}
+function seasonOddsShell() {
+  return `<div class="card"><div class="match-top"><span>Season odds</span></div>
+    <details data-k="simodds" ontoggle="if (this.open) simRender()"><summary style="cursor:pointer;font-size:12.5px;">Standings odds for each major league</summary><div id="sim-body" style="margin-top:8px;"></div></details></div>`;
+}
+
 // ── Event futures (from forest): unique champions and their pace, the
 // most-picked champion race, and the longest game, for one event so far.
 function eventFuturesList() {
@@ -17016,6 +17245,7 @@ async function autoLogTick(reason) {
     // Not awaited: both pace themselves and report their own progress. The
     // series check goes second so the two never ask Leaguepedia at once.
     Promise.resolve(runRepairQueue()).then(() => runSeriesCheck()).catch(() => {});
+    try { repairTierTwoLabels(); } catch(e) {}
     try { autoDedupeBulk(); } catch(e) {}
     const added = loadAllGameData().length - before;
     if (added || lpl) {
@@ -19406,6 +19636,199 @@ function upsetReadOf(e) {
   }
   return _upsetMap.get(e.id) || null;
 }
+// ── Draft skill or luck (tak's tests) ────────────────────────────────────────
+// Every check runs on your draft reads and on the draft judge side by side, and
+// says when there aren't enough games. Built only when the card is opened, and
+// kept until the games, your reads or the Model Lab change.
+const SK_KEY = "draftlogger_skill_luck_v1";        // per device: the year picked
+const SK_WEST = new Set(["LEC", "LCS", "LTA", "LTA North", "LTA South", "CBLOL"]), SK_EAST = new Set(["LCK", "LPL", "LCP"]);
+let _skCache = null;
+// Stays open when the page redraws (the Model Lab refreshing redraws it).
+let _skOpen = false;
+function skData(year) {
+  const L = drLabLookup();
+  let rows = []; try { rows = draftRecordRows().rows; } catch (e) {}
+  const you = new Map(rows.filter(r => r.side).map(r => [r.e.id, r.side]));
+  const fsStore = loadFirstSel(), fsc = loadFsChoice();
+  const G = [];
+  for (const e of loadAllGameData()) {
+    if (e.isStandaloneBet || (e.actualWinner !== "blue" && e.actualWinner !== "red") || !e.date) continue;
+    if (year !== "all" && String(e.date).slice(0, 4) !== year) continue;
+    if (!leagueInScope(e.league, e)) continue;   // the same leagues as the rest of the app (Scope)
+    const lab = L ? drLabFor(L, e) : null;
+    const pre = lab && lab.pre != null ? lab.pre : null, post = lab && lab.post != null ? lab.post : null;
+    const judge = pre != null && post != null && Math.abs(post - pre) >= DR_JUDGE_MIN ? (post > pre ? "blue" : "red") : null;
+    const o = draftOrderOf(e);
+    let fsSide = null, took = null;
+    try { const c = fsChooserOf(e, fsStore); if (c) { fsSide = c.side; took = fsTook(c.side, o && o.f) || (fsChoiceOf(e, fsc) === "order" ? "first pick" : fsChoiceOf(e, fsc) === "side" ? "side" : null); } } catch (err) {}
+    const bk = teamKey(e.blueTeam), rk = teamKey(e.redTeam);
+    let hb = null, hr = null; try { hb = teamHomeLeagueAll(e.blueTeam); hr = teamHomeLeagueAll(e.redTeam); } catch (err) {}
+    G.push({ e, date: String(e.date).slice(0, 10), bk, rk, win: e.actualWinner, pre, src: { you: you.get(e.id) || null, judge },
+             gnum: Number(e.gameNumber) || 0, fo: o && o.f || null, fsSide, took, hb, hr, players: e.players || {} });
+  }
+  return G;
+}
+// Per team, for one source: draft calls, wins with winning and losing drafts, and what the player model expected.
+function skTeams(G, src) {
+  const T = new Map();
+  const get = k => T.get(k) || (T.set(k, { k, n: 0, dw: 0, wW: 0, nW: 0, eW: 0, wL: 0, nL: 0, eL: 0, pL: [], seq: [] }), T.get(k));
+  for (const g of G) {
+    const v = g.src[src]; if (!v) continue;
+    for (const side of ["blue", "red"]) {
+      const t = get(side === "blue" ? g.bk : g.rk), won = g.win === side, drafted = v === side;
+      const p = g.pre == null ? null : side === "blue" ? g.pre : 1 - g.pre;
+      t.n++; if (drafted) t.dw++;
+      t.seq.push({ date: g.date, d: drafted ? 1 : 0 });
+      if (drafted) { t.nW++; if (won) t.wW++; if (p != null) t.eW += p; }
+      else { t.nL++; if (won) t.wL++; if (p != null) { t.eL += p; t.pL.push(p); } }
+    }
+  }
+  return [...T.values()];
+}
+function skRand(seed) { let x = seed >>> 0 || 1; return () => { x ^= x << 13; x >>>= 0; x ^= x >> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; }; }
+function skAnalyse(G, src) {
+  const teams = skTeams(G, src), R = {};
+  const rnd = skRand(12345), SIMS = 1000;
+  // 1. Winning with losing drafts, against simulated seasons where each game goes
+  // the way the player model expected before the draft.
+  const cand = teams.filter(t => t.pL.length >= 8);
+  if (cand.length >= 4) {
+    const obs = cand.map(t => t.wL - t.eL), maxObs = Math.max(...obs);
+    const beat = cand.map(() => 0); let beatMax = 0;
+    for (let s = 0; s < SIMS; s++) {
+      let mx = -1e9;
+      cand.forEach((t, i) => { let w = 0; for (const p of t.pL) if (rnd() < p) w++; const a = w - t.eL; if (a >= obs[i]) beat[i]++; if (a > mx) mx = a; });
+      if (mx >= maxObs) beatMax++;
+    }
+    R.lose = cand.map((t, i) => ({ k: t.k, n: t.pL.length, w: t.wL, e: t.eL, above: obs[i], p: beat[i] / SIMS })).sort((a, b) => b.above - a.above).slice(0, 5);
+    R.loseAny = beatMax / SIMS;
+  }
+  // 2. Does a team's draft edge hold from the first half of its games to the second?
+  const halves = teams.filter(t => t.n >= 16).map(t => {
+    const q = t.seq.slice().sort((a, b) => a.date.localeCompare(b.date)), h = Math.floor(q.length / 2);
+    const a = q.slice(0, h), b = q.slice(h);
+    return { k: t.k, a: a.reduce((s, x) => s + x.d, 0) / a.length, b: b.reduce((s, x) => s + x.d, 0) / b.length, bd: b.map(x => x.d) };
+  });
+  const corr = (xs, ys) => { const n = xs.length, mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+    let sxy = 0, sx = 0, sy = 0; for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sx += (xs[i] - mx) ** 2; sy += (ys[i] - my) ** 2; } return sx && sy ? sxy / Math.sqrt(sx * sy) : 0; };
+  if (halves.length >= 6) {
+    const r = corr(halves.map(h => h.a), halves.map(h => h.b));
+    // Shuffled teams: deal every second-half draft result out at random, keeping each team's game count.
+    const pool = halves.flatMap(h => h.bd); let ge = 0;
+    for (let s = 0; s < SIMS; s++) {
+      for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+      let o = 0; const bs = halves.map(h => { const x = pool.slice(o, o + h.bd.length); o += h.bd.length; return x.reduce((a, b) => a + b, 0) / x.length; });
+      if (corr(halves.map(h => h.a), bs) >= r) ge++;
+    }
+    R.persist = { teams: halves.length, r, p: ge / SIMS };
+  }
+  // 3 and 4. How far apart teams really are, beyond coin flips, and who should drift back.
+  const rated = teams.filter(t => t.n >= 10);
+  if (rated.length >= 6) {
+    const rates = rated.map(t => t.dw / t.n), m = rates.reduce((a, b) => a + b, 0) / rates.length;
+    const obsVar = rates.reduce((a, b) => a + (b - m) ** 2, 0) / (rates.length - 1), expVar = rated.reduce((a, t) => a + 0.25 / t.n, 0) / rated.length;
+    const tau2 = Math.max(0, obsVar - expVar);
+    R.spread = { teams: rated.length, obs: Math.sqrt(obsVar), luck: Math.sqrt(expVar), real: Math.sqrt(tau2) };
+    R.revert = rated.map(t => { const rate = t.dw / t.n, se2 = 0.25 / t.n, z = (rate - 0.5) / Math.sqrt(se2);
+      return { k: t.k, n: t.n, rate, z, next: 0.5 + (rate - 0.5) * (tau2 / (tau2 + se2 || 1)) }; }).filter(x => Math.abs(x.z) >= 2).sort((a, b) => Math.abs(b.z) - Math.abs(a.z)).slice(0, 8);
+  }
+  // 5. Converting: win rate with winning and with losing drafts, against expected.
+  R.convert = teams.filter(t => t.nW >= 6 && t.nL >= 6).map(t => ({ k: t.k, wW: t.wW, nW: t.nW, eW: t.eW, wL: t.wL, nL: t.nL, eL: t.eL, gap: (t.wW - t.eW) / t.nW }))
+    .sort((a, b) => b.gap - a.gap);
+  // 6. First pick vs second pick: which side of the draft order wins the draft.
+  const ord = G.filter(g => g.fo && g.src[src]);
+  if (ord.length >= 10) R.order = { n: ord.length, first: ord.filter(g => g.src[src] === g.fo).length };
+  // 7. West vs East head to head: who wins the draft, and whether it turns into wins.
+  const we = G.filter(g => g.src[src] && ((SK_WEST.has(g.hb) && SK_EAST.has(g.hr)) || (SK_EAST.has(g.hb) && SK_WEST.has(g.hr))));
+  if (we.length >= 5) {
+    const westSide = g => SK_WEST.has(g.hb) ? "blue" : "red";
+    const wd = we.filter(g => g.src[src] === westSide(g)), wdWon = wd.filter(g => g.win === westSide(g)).length;
+    const wdExp = wd.reduce((a, g) => a + (g.pre == null ? 0.5 : westSide(g) === "blue" ? g.pre : 1 - g.pre), 0);
+    R.westEast = { n: we.length, westDraft: wd.length, westDraftWon: wdWon, westDraftExp: wdExp };
+  }
+  // 8. Draft results in Game 1 against later games.
+  const g1 = G.filter(g => g.src[src] && g.gnum === 1), gl = G.filter(g => g.src[src] && g.gnum > 1);
+  const fav = list => list.filter(g => g.pre != null && (g.pre >= 0.5 ? "blue" : "red") === g.src[src]).length;
+  R.g1 = { n1: g1.length, n2: gl.length, fav1: fav(g1), fav2: fav(gl) };
+  return R;
+}
+// Source-free checks: expected vs actual wins (teams and players), and records by game number.
+function skLuck(G) {
+  const T = new Map(), P = new Map();
+  const add = (m, k, won, p) => { const x = m.get(k) || { k, n: 0, w: 0, e: 0 }; x.n++; if (won) x.w++; x.e += p; m.set(k, x); };
+  const byNum = new Map();
+  for (const g of G) {
+    if (g.pre == null) continue;
+    for (const side of ["blue", "red"]) {
+      const k = side === "blue" ? g.bk : g.rk, won = g.win === side, p = side === "blue" ? g.pre : 1 - g.pre;
+      add(T, k, won, p);
+      for (const n of (g.players[side] || [])) if (n) add(P, n, won, p);
+      const bucket = g.gnum >= 3 ? "3+" : g.gnum === 2 ? "2" : g.gnum === 1 ? "1" : null;
+      if (bucket) { const x = byNum.get(k) || {}; const y = x[bucket] || (x[bucket] = { n: 0, w: 0, e: 0 }); y.n++; if (won) y.w++; y.e += p; byNum.set(k, x); }
+    }
+  }
+  const fin = list => list.map(x => ({ ...x, d: x.w - x.e }));
+  const teams = fin([...T.values()].filter(x => x.n >= 15)), players = fin([...P.values()].filter(x => x.n >= 20));
+  const g = [...byNum.entries()].filter(([, x]) => x["1"] && x["1"].n >= 6 && ((x["2"] || {}).n || 0) + ((x["3+"] || {}).n || 0) >= 6)
+    .map(([k, x]) => { const later = ["2", "3+"].map(b => x[b] || { n: 0, w: 0, e: 0 }).reduce((a, b) => ({ n: a.n + b.n, w: a.w + b.w, e: a.e + b.e }), { n: 0, w: 0, e: 0 });
+      return { k, g1: x["1"], later, gap: (x["1"].w - x["1"].e) / x["1"].n - (later.w - later.e) / later.n }; }).sort((a, b) => b.gap - a.gap);
+  const all1 = g.reduce((a, t) => ({ n: a.n + t.g1.n, w: a.w + t.g1.w, e: a.e + t.g1.e }), { n: 0, w: 0, e: 0 });
+  return { teams, players, gnum: g, all1 };
+}
+function skHtml(year) {
+  const sig = year + "|" + dataScope() + "|" + _allGamesKey + "|" + (localStorage.getItem(ANNOTATIONS_KEY) || "").length + "|" + (window.labApi && labApi.ready() && labApi.runStamp ? labApi.runStamp() : "n")
+    + "|" + (localStorage.getItem(FS_KEY) || "").length + "|" + (localStorage.getItem(FS_CHOICE_KEY) || "").length;
+  if (_skCache && _skCache.sig === sig) return _skCache.html;
+  const G = skData(year);
+  const A = { you: skAnalyse(G, "you"), judge: skAnalyse(G, "judge") }, Lk = skLuck(G);
+  const nm = k => drEsc(teamDisplay(k, k)), pc = x => Math.round(x * 100) + "%", sg = (x, d = 1) => (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(d);
+  const few = `<span style="color:var(--muted);">not enough games yet</span>`;
+  const sec = (title, note, body) => `<details class="mp-sub"><summary>${title}</summary>${body}<div style="font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:6px;">${note}</div></details>`;
+  const two = f => `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;"><div><div style="font-size:11px;color:var(--muted);font-weight:600;margin-bottom:3px;">YOUR READS</div>${f(A.you)}</div><div><div style="font-size:11px;color:var(--muted);font-weight:600;margin-bottom:3px;">DRAFT JUDGE</div>${f(A.judge)}</div></div>`;
+  let h = "";
+  h += sec("Who wins with losing drafts?", "Each team's wins in games it lost the draft, minus what the player model expected for those games. The % is how often a season of pure luck (every game going the way the model expected) gives that team as much; \"any team\" is how often luck gives the best team that much.",
+    two(R => R.lose ? `<div style="font-size:12px;line-height:1.7;">${R.lose.map(x => `<b>${nm(x.k)}</b> ${sg(x.above)} wins <span style="color:var(--muted);">(${x.w}-${x.n - x.w}, luck ${pc(x.p)})</span>`).join("<br>")}<div style="color:var(--muted);">Any team this good by luck: ${pc(R.loseAny)}</div></div>` : few));
+  h += sec("Does a team's draft edge hold?", "Each team's share of drafts won in the first half of its games against the second half, as a correlation (1 = the same teams stay ahead, 0 = no carry-over). The % is how often shuffling the second-half results between teams gives a correlation this high: under 5% means the edge is real.",
+    two(R => R.persist ? `<div style="font-size:12px;">r = <b>${R.persist.r.toFixed(2)}</b> across ${R.persist.teams} teams · shuffled teams match it ${pc(R.persist.p)} of the time</div>` : few));
+  h += sec("How far apart are teams really?", "The spread of teams' draft-win rates, against what coin flips alone would give with the same number of games. What's left over is the real difference in drafting between teams.",
+    two(R => R.spread ? `<div style="font-size:12px;line-height:1.7;">Spread ±${(R.spread.obs * 100).toFixed(1)} pts · coin flips ±${(R.spread.luck * 100).toFixed(1)} · real ±<b>${(R.spread.real * 100).toFixed(1)}</b> pts <span style="color:var(--muted);">(${R.spread.teams} teams)</span></div>` : few));
+  h += sec("Who should drift back toward the middle?", "Teams whose draft-win rate is more than two standard errors from 50%, with what to expect from them going forward: their rate pulled toward the middle by how much of it the spread above says is luck (like HLE's early 2026).",
+    two(R => R.revert && R.revert.length ? `<div style="font-size:12px;line-height:1.7;">${R.revert.map(x => `<b>${nm(x.k)}</b> ${pc(x.rate)} of ${x.n} → expect ~${pc(x.next)}`).join("<br>")}</div>` : R.revert ? `<span style="color:var(--muted);">no team stands out</span>` : few));
+  h += sec("Who converts their drafts?", "Win rate with a winning draft and with a losing draft, each against what the player model expected before the draft. Top and bottom converters by wins above expected with a winning draft (tak's BLG and C9 point).",
+    two(R => R.convert && R.convert.length ? `<div style="font-size:12px;line-height:1.7;">${[...R.convert.slice(0, 4), ...(R.convert.length > 8 ? R.convert.slice(-4) : [])].map(x => `<b>${nm(x.k)}</b> won draft ${x.wW}-${x.nW - x.wW} (${sg((x.wW - x.eW) / x.nW * 100, 0)}) · lost draft ${x.wL}-${x.nL - x.wL} (${sg((x.wL - x.eL) / x.nL * 100, 0)})`).join("<br>")}</div>` : few));
+  h += sec("First pick or second pick?", "Games with the pick order recorded: how often the side picking first won the draft. Above 50% favours taking first pick with First Selection; below favours the side.",
+    two(R => R.order ? `<div style="font-size:12px;">First pick won the draft <b>${pc(R.order.first / R.order.n)}</b> of ${R.order.n} <span style="color:var(--muted);">(second pick ${pc(1 - R.order.first / R.order.n)})</span></div>` : few)
+    + (() => { const ch = G.filter(g => g.fsSide && g.took); if (ch.length < 6) return "";
+        const by = t => { const x = ch.filter(g => t === "first pick" ? g.took === "first pick" : g.took === "side" && (t === "blue" ? g.fsSide === "blue" : g.fsSide === "red"));
+          const w = x.filter(g => g.win === g.fsSide).length, e = x.reduce((a, g) => a + (g.pre == null ? 0.5 : g.fsSide === "blue" ? g.pre : 1 - g.pre), 0); return [x.length, w, e]; };
+        return `<div style="font-size:12px;line-height:1.7;margin-top:6px;">With First Selection (${ch.length} games): ${[["first pick", "took first pick"], ["blue", "took blue side"], ["red", "took red side"]].map(([t, l]) => { const [n, w, e] = by(t); return n ? `${l} ${n}× (won ${w}, ${sg(w - e)} vs expected)` : ""; }).filter(Boolean).join(" · ")}</div>`; })());
+  h += sec("West vs East", "Games between a Western team (LEC, LCS/LTA, CBLOL) and an Eastern one (LCK, LPL, LCP), by home league: how often the West won the draft, and whether winning it turned into wins against what the player model expected.",
+    two(R => R.westEast ? `<div style="font-size:12px;line-height:1.7;">West won the draft ${R.westEast.westDraft} of ${R.westEast.n} (${pc(R.westEast.westDraft / R.westEast.n)})${R.westEast.westDraft ? `<br>…and then won ${R.westEast.westDraftWon} of ${R.westEast.westDraft} (${sg(R.westEast.westDraftWon - R.westEast.westDraftExp)} vs expected)` : ""}</div>` : few));
+  h += sec("Game 1 against later games", "Whether the drafts that win line up with the pre-draft favourite more in Game 1 (prep) than later in a series, and each team's record by game number against expected (is the prep all in Game 1?).",
+    two(R => R.g1.n1 >= 10 && R.g1.n2 >= 10 ? `<div style="font-size:12px;">Draft went to the favourite: Game 1 ${pc(R.g1.fav1 / R.g1.n1)} (${R.g1.n1}) · later ${pc(R.g1.fav2 / R.g1.n2)} (${R.g1.n2})</div>` : few)
+    + (Lk.gnum.length ? `<div style="font-size:12px;line-height:1.7;margin-top:6px;">Biggest Game 1 teams: ${Lk.gnum.slice(0, 4).map(t => `<b>${nm(t.k)}</b> G1 ${t.g1.w}-${t.g1.n - t.g1.w} (${sg(t.g1.w - t.g1.e)}) · later ${t.later.w}-${t.later.n - t.later.w} (${sg(t.later.w - t.later.e)})`).join("<br>")}${Lk.gnum.length > 6 ? `<br>Weakest Game 1: ${Lk.gnum.slice(-3).map(t => `<b>${nm(t.k)}</b> G1 ${sg(t.g1.w - t.g1.e)} · later ${sg(t.later.w - t.later.e)}`).join(" · ")}` : ""}</div>` : ""));
+  h += sec("Luck: expected vs actual wins", "Wins minus what the player model expected before each draft, so a team can be good and still unlucky. Teams with 15+ games, players with 20+.",
+    Lk.teams.length >= 4 ? (() => { const t = Lk.teams.slice().sort((a, b) => b.d - a.d), p = Lk.players.slice().sort((a, b) => b.d - a.d);
+      const row = x => `<b>${drEsc(teamDisplay(x.k, x.k))}</b> ${x.w}-${x.n - x.w} (${sg(x.d)})`, prow = x => `<b>${drEsc(x.k)}</b> ${x.w}-${x.n - x.w} (${sg(x.d)})`;
+      return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px;line-height:1.7;"><div><div style="font-size:11px;color:var(--muted);font-weight:600;">TEAMS</div>Luckiest: ${t.slice(0, 4).map(row).join(", ")}<br>Unluckiest: ${t.slice(-4).reverse().map(row).join(", ")}</div>
+        <div><div style="font-size:11px;color:var(--muted);font-weight:600;">PLAYERS</div>${p.length >= 8 ? `Luckiest: ${p.slice(0, 4).map(prow).join(", ")}<br>Unluckiest: ${p.slice(-4).reverse().map(prow).join(", ")}` : few}</div></div>`; })() : few);
+  const html = `<div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">${G.length.toLocaleString()} games${year === "all" ? "" : " in " + year} · your reads on ${G.filter(g => g.src.you).length.toLocaleString()} · the judge called ${G.filter(g => g.src.judge).length.toLocaleString()}</div>${h}`;
+  _skCache = { sig, html };
+  return html;
+}
+function skRender(force) {
+  const el = document.getElementById("sk-body"); if (!el) return;
+  let st = {}; try { st = JSON.parse(localStorage.getItem(SK_KEY) || "{}"); } catch (e) {}
+  const years = [...new Set(loadAllGameData().map(e => String(e.date || "").slice(0, 4)).filter(y => /^\d{4}$/.test(y)))].sort().reverse();
+  const year = st.year && (st.year === "all" || years.includes(st.year)) ? st.year : (years[0] || "all");
+  el.innerHTML = `<select onchange="skSetYear(this.value)" style="font-size:12px;padding:5px 8px;margin-bottom:8px;">${["all", ...years].map(y => `<option value="${y}"${y === year ? " selected" : ""}>${y === "all" ? "Every year" : y}</option>`).join("")}</select><div id="sk-out"><div class="empty">Working it out…</div></div>`;
+  setTimeout(() => { const o = document.getElementById("sk-out"); if (!o) return; try { o.innerHTML = skHtml(year); } catch (err) { o.innerHTML = `<div class="empty">Couldn't run the checks: ${drEsc(err.message)}</div>`; } }, 30);
+}
+function skSetYear(y) {
+  let st = {}; try { st = JSON.parse(localStorage.getItem(SK_KEY) || "{}"); } catch (e) {}
+  st.year = y; try { localStorage.setItem(SK_KEY, JSON.stringify(st)); } catch (e) {}
+  skRender();
+}
 function drDisagreeHtml(rows) {
   const pc = (w, n) => n ? `${Math.round(w / n * 100)}%` : "–";
   const cell = (w, n) => `<td style="text-align:right;">${n ? `${pc(w, n)} <span style="color:var(--muted);font-size:10.5px;">${w}/${n}</span>` : "–"}</td>`;
@@ -19735,6 +20158,8 @@ function renderDraftRecord() {
   // model and your read, each as a pick of the winner, and who was right when
   // they split.
   try { const h = drDisagreeHtml(rows); if (h) html += card("When the models disagree", h, "Where the voices split is where the information is: each one's record on the games where it was the odd one out."); } catch (err) {}
+  html += card("Skill or luck checks (tak)", `<details${_skOpen ? " open" : ""} ontoggle="_skOpen = this.open; if (this.open) skRender()"><summary style="cursor:pointer;font-size:12.5px;">Open the checks <span style="color:var(--muted);">(they take a moment on a full history)</span></summary><div id="sk-body" style="margin-top:8px;"></div></details>`,
+    "tak's tests on your data: luck against skill in drafting, each on your reads and on the draft judge side by side.");
   try { const h = drUpsetHtml(rows); if (h) html += card("Upset reads", h, "Your reads that backed the underdog, scored as wins above what team strength expected."); } catch (err) {}
   try { const h = drGame1Html(rows); if (h) html += card("Game 1 draft and the series", h, "tak's question: under fearless, does winning the Game 1 draft still carry a series?"); } catch (err) {}
   try { const h = drClosenessHtml(rows); if (h) html += card("Draft edge and how close it was", h, "LS's point: a draft edge keeps a weaker team close even when it doesn't win."); } catch (err) {}
@@ -19807,6 +20232,7 @@ function renderDraftRecord() {
       expected chance, so anyone can check the record line by line.</div></div>`;
 
   body.innerHTML = html;
+  if (_skOpen) setTimeout(() => { try { skRender(); } catch (e) {} }, 0);
 }
 
 function drPostText() {
@@ -31106,6 +31532,7 @@ function resolveSeriesWinners(rows, seriesWinnerCode, seriesLoserCode, winW, win
 async function runAutoLog(silent = true, opt) {
   const quick = !!(opt && opt.quick);
   try { repairSwappedSides(); } catch (e) {}
+  try { repairTierTwoLabels(); } catch (e) {}
   const s = loadAutoLogSettings();
   if (!s.enabled) return;
 
@@ -37106,7 +37533,7 @@ loadBulkFromDB().then(() => {
   // to be opened.
   setTimeout(() => { try { runCoverageReport(); } catch(e) {} }, 1500);
   setTimeout(() => { try { runRepairQueue(); } catch(e) {} }, 6000);
-  setTimeout(() => { try { repairSwappedSides(); } catch(e) {} }, 2500);
+  setTimeout(() => { try { repairSwappedSides(); } catch(e) {} try { repairTierTwoLabels(); } catch(e) {} }, 2500);
   try { updatePendingBadge(); } catch(e) {}
 });
 loadLiveGames();
@@ -37800,9 +38227,12 @@ const LAB = (() => {
       const back = t => { const d = this.lastIntl.get(t); return d && (Date.parse(g.date) - Date.parse(d)) / 864e5 <= this.slump_days ? 1 : 0; };
       return back(g.blue_team) - back(g.red_team);
     }
+    // A league the model hasn't learned yet starts at `prior` (your tier list,
+    // for the regional-weights variant) instead of level with every other.
+    lmOf(league) { return this.lm.has(league) ? this.lm.get(league) : (this.prior ? this.prior(league) : 0); }
     rating(p, league, peek) {
       if (this.r.has(p)) return this.r.get(p);
-      const base = INTERNATIONAL.has(league) ? 0 : (this.lm.get(league) || 0);
+      const base = INTERNATIONAL.has(league) ? 0 : this.lmOf(league);
       const v = base - this.newbie;
       if (!peek) this.r.set(p, v);
       return v;
@@ -37827,7 +38257,7 @@ const LAB = (() => {
       this.side += this.side_lr * err;
       if (!INTERNATIONAL.has(g.league)) {
         const m = [...g.blue, ...g.red].reduce((s, p) => s + this.r.get(p), 0) / 10;
-        const cur = this.lm.get(g.league) || 0;
+        const cur = this.lmOf(g.league);
         this.lm.set(g.league, cur + this.league_lr * (m - cur));
       }
     }
@@ -37865,6 +38295,9 @@ const LAB = (() => {
   const VARIANTS = [
     { id: "players", name: "Player ratings", data: "all", make: () => new PlayerRatings(),
       about: "Rates every player; a team is its five. Learns from each result, and leans against a team for three weeks after an international (learned from past games)." },
+    { id: "players_tier", name: "Player ratings · regional weights", data: "all",
+      make: () => new PlayerRatings({ prior: lg => regionalK() * (typeof leagueLevel === "function" ? leagueLevel(lg) : 0) }),
+      about: "Same model, but each league's players start from your tier list (Tiers page) instead of level with everyone; international games and players moving between leagues move it from there." },
     { id: "players_no_oe", name: "Player ratings · no Oracle's Elixir", data: "noOE", make: () => new PlayerRatings(),
       about: "Same model, ignoring the Jan–Mar 2026 Oracle's Elixir games." },
     { id: "team_elo", name: "Team Elo", data: "all", make: () => new TeamElo(),
@@ -39299,9 +39732,11 @@ LAB.VARIANTS.push(
       </div>`);
     }
     let evf = ""; try { evf = eventFuturesHtml(); } catch (err) { evf = ""; }
-    el.innerHTML = evf + (cards.length ? cards.join("") : `<div class="card empty">No matches scheduled in the next week.</div>`);
+    let sim = ""; try { sim = seasonOddsShell(); } catch (err) { sim = ""; }
+    el.innerHTML = evf + sim + (cards.length ? cards.join("") : `<div class="card empty">No matches scheduled in the next week.</div>`);
     // Panels you opened stay open when the card refreshes.
     el.querySelectorAll("details[data-k]").forEach(dt => { if (openPanels.has(dt.dataset.k)) dt.open = true; });
+    if (openPanels.has("simodds")) setTimeout(() => { try { simRender(); } catch (e) {} }, 0);
     if (!el._watch) {
       el._watch = true;
       el.addEventListener("toggle", ev => { const k = ev.target?.dataset?.k; if (k) { if (ev.target.open) openPanels.add(k); else openPanels.delete(k); } }, true);
@@ -39891,9 +40326,20 @@ LAB.VARIANTS.push(
       fromLive: { blue: five(o.bluePlayers), red: five(o.redPlayers) } };
   }
 let _rvCache = null;
+  let _homeOf = null, _homeRun = null;
   window.labApi = {
     start,
     ready: () => !!state.run,
+    cleanGames: () => (state.run && state.run.all && state.run.all.games) || null,
+    homeLeague: t => {
+      const gs = state.run && state.run.all && state.run.all.games; if (!gs) return null;
+      if (_homeRun !== state.run) {
+        const c = new Map();
+        for (const g of gs) { if (LAB.isIntlGame(g)) continue; for (const x of [g.blue_team, g.red_team]) { const m = c.get(x) || new Map(); m.set(g.league, (m.get(g.league) || 0) + 1); c.set(x, m); } }
+        _homeOf = new Map([...c].map(([x, m]) => [x, [...m].sort((a, b) => b[1] - a[1])[0][0]])); _homeRun = state.run;
+      }
+      return _homeOf.get(t) || null;
+    },
     origStatus: () => (state.run && state.run.orig) || null,
     gamePick,
     seriesProb: (p, bo) => LAB.seriesProb(p, bo),
