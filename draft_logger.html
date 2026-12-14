@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.13-b287";
+const BUILD_VERSION = "2026.12.13-b288";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -9092,6 +9092,8 @@ function mhGames() {
 // season shown (the newest season under All seasons), or a day you pick.
 const MH_VIEW_KEY = "draftlogger_mh_view_v1";
 const MH_EVENTS = ["First Stand", "MSI", "Esports World Cup", "Worlds"];
+// First days of the international events (Riot's announced schedules). Add each year's as they're announced.
+const MH_EVENT_STARTS = { "2025": { "First Stand": "2025-03-10" }, "2026": { "First Stand": "2026-03-16" } };
 // The international event a game belongs to, however its league is spelled.
 function mhEventOf(e) {
   const lg = resolveLeague(e.league || "") || "";
@@ -9129,6 +9131,11 @@ function mhEventStarts(year) {
     const d = localDayKey(e.date); if (!d || Number(d.slice(0, 4)) !== Number(year)) continue;
     if (!first[lg] || d < first[lg]) first[lg] = d;
   }
+  // Official start dates, so an event is always offered for its year even when
+  // none of its games are read as that event here. The filter itself is a date,
+  // so every game from that day on shows either way.
+  const known = MH_EVENT_STARTS[String(year)] || {};
+  for (const [lg, d] of Object.entries(known)) if (!first[lg] || d < first[lg]) first[lg] = d;
   const list = MH_EVENTS.filter(lg => first[lg]).map(lg => [lg, first[lg]]).sort((a, b) => a[1] < b[1] ? -1 : 1);
   _mhEvCache = { key, list };
   return list;
