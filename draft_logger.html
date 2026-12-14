@@ -860,7 +860,7 @@ details.mp-old>summary span{font-size:11px}
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
     <select id="mh-league" onchange="mhPickLeague(this.value)" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;max-width:150px;"><option value="">All leagues</option></select>
     <input type="text" id="mh-search" placeholder="Team, champion, event or date…" oninput="queueMatchHistory()" style="flex:1;min-width:150px;font-size:13px;padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);">
-    <select id="mh-range" onchange="renderMatchHistory()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
+    <select id="mh-range" onchange="mhPickRange()" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="7">7 days</option>
       <option value="14">14 days</option>
       <option value="30" selected="">30 days</option>
@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.13-b288";
+const BUILD_VERSION = "2026.12.13-b289";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -8959,6 +8959,18 @@ function mhPickLeague(v) {
   renderMatchHistory();
 }
 function mhShowMore() { _mhLimit += 400; renderMatchHistory(); }
+// "Since First Stand" (or any event) is where a rewatch starts: the list opens at
+// that event's first game and runs forward in time, instead of starting at the
+// newest game with the event's first game ~1,900 games down. Newest first is
+// still one tap away in the order menu.
+function mhPickRange() {
+  const rg = document.getElementById("mh-range"), ord = document.getElementById("mh-order");
+  if (rg && ord && String(rg.value).startsWith("ev:")) ord.value = "old";
+  _mhLimit = 400;
+  renderMatchHistory();
+  const list = document.getElementById("mh-list");
+  try { if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView({ block: "start" }); } catch (e) {}
+}
 
 function queueMatchHistory() {
   clearTimeout(_mhTimer);
