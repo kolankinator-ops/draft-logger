@@ -2790,7 +2790,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.14-b296";
+const BUILD_VERSION = "2026.12.14-b299";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -10683,7 +10683,7 @@ function mhRatePanelHtml(e) {
   return (rc ? rc + `<div style="height:10px;"></div>` : "") + (bets ? bets + `<div style="height:10px;"></div>` : "") + (wc ? wc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (ord ? ord + `<div style="height:10px;"></div>` : "") +
     (fs ? fs + `<div style="height:10px;"></div>` : "") +
     (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") +
-    (mhPickTypeHtml(e) ? mhPickTypeHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
+    (mhPickTypeHtml(e) ? mhPickTypeHtml(e) + mhDmgHtml(e) + `<div style="height:10px;"></div>` : "") + mhPlayerRanksHtml(e);
 }
 function mhPlayerRanksHtml(e) {
   const players = mhRoster(e);
@@ -12993,6 +12993,78 @@ function renderChampTypes() {
       <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;align-items:center;">${chips}${mineP ? `<button class="btn btn-ghost" style="font-size:10px;padding:1px 6px;" onclick="resetChampPos('${esc}')">use games</button>` : `<span class="tiny muted">from games</span>`}</div>${per}
     </div>`;
   }).join("") + (list.length > 400 ? `<div class="tiny muted" style="margin-top:8px;">Showing 400 of ${list.length}: search to find the rest.</div>` : "");
+}
+// ── Light on damage ──────────────────────────────────────────────────────────
+// A side's damage from your pick types: Carry 1.5, Utility and Bruiser ½, Tank,
+// Engage and Enchanter 0. A side is "light on damage" when it has no Carry at
+// all, or scores under 2.5: two Carries always clear it; one Carry needs two
+// Utility or Bruiser picks beside it. For one game you can set or clear it when the
+// context says otherwise (a tank built for damage, a utility pick that carried).
+const DMG_KEY = "draftlogger_light_damage_v1";   // synced: { gameId: { blue: true|false, red: true|false } }
+const DMG_W = { carry: 1.5, util: 0.5, bruiser: 0.5, tank: 0, engage: 0, enchanter: 0 };
+const DMG_LINE = 2.5;
+function loadDmgFlags() { try { return JSON.parse(localStorage.getItem(DMG_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function dmgOf(types) {
+  if (!types || types.filter(Boolean).length < 5) return null;
+  const score = types.reduce((t, x) => t + (DMG_W[x] || 0), 0), carries = types.filter(x => x === "carry").length;
+  return { score, carries, light: carries === 0 || score < DMG_LINE };
+}
+function gameDmg(e, side) {
+  const d = dmgOf((e.champions?.[side] || []).map((c, i) => c ? pickType(c, e.id, side, i) : null)); if (!d) return null;
+  const f = loadDmgFlags()[e.id], own = f && typeof f[side] === "boolean" ? f[side] : null;
+  return { ...d, auto: d.light, light: own != null ? own : d.light, own: own != null };
+}
+function dmgText(d) { return `damage ${d.score % 1 ? d.score.toFixed(1) : d.score}${d.carries ? "" : " · no Carry"}`; }
+function mhDmgToggle(jsId, side) {
+  const e = _mhById.get(jsId); if (!e) return;
+  const d = gameDmg(e, side); if (!d) return;
+  const all = loadDmgFlags(), g = { ...(all[e.id] || {}) }, want = !d.light;
+  if (want === d.auto) delete g[side]; else g[side] = want;
+  if (Object.keys(g).length) all[e.id] = g; else delete all[e.id];
+  localStorage.setItem(DMG_KEY, JSON.stringify(all)); try { requestSync(); } catch (err) {}
+  mhRepaint(jsId);
+}
+function mhDmgHtml(e) {
+  if (!seasonEditable(e)) return "";
+  const id = mhJsId(e.id);
+  const line = side => { const d = gameDmg(e, side); if (!d) return "";
+    return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin-bottom:3px;">
+      <span style="color:${side === "blue" ? "var(--blue)" : "var(--red)"};min-width:34px;">${side === "blue" ? e.blueTeam : e.redTeam}</span>
+      <span class="muted">${dmgText(d)}</span>
+      <button onclick="mhDmgToggle('${id}','${side}')" style="font-size:10.5px;padding:1px 8px;border-radius:10px;border:1px ${d.own ? "solid" : "dashed"} ${d.light ? "var(--yellow)" : "var(--border)"};background:transparent;color:${d.light ? "var(--yellow)" : "var(--muted)"};">${d.light ? "⚠ Light on damage" : "Damage fine"}</button></div>`; };
+  const h = line("blue") + line("red");
+  return h ? `<div style="font-size:11px;color:var(--muted);margin:6px 0 4px;">Damage (tap to change for this game; solid = changed):</div>${h}` : "";
+}
+function dmgLogHtml(inp) {
+  const ch = inp && inp.champs; if (!ch) return "";
+  const one = (side, name) => { const d = dmgOf((ch[side] || []).map((c, i) => c ? champPickType(c, i) : null)); return d && d.light ? `${name} is light on damage (${dmgText(d)})` : ""; };
+  const msgs = [one("blue", inp.blueTeam), one("red", inp.redTeam)].filter(Boolean);
+  return msgs.length ? `<div style="font-size:11.5px;color:var(--yellow);margin-top:6px;">⚠ ${msgs.join("; ")}</div>` : "";
+}
+// Draft record: how light-on-damage sides actually did against what the
+// players alone said before the draft.
+function dmgRecordHtml() {
+  if (!window.labApi || !labApi.ready() || !_champAttrs) return "";
+  const pre = new Map((labApi.gamePreds() || []).filter(g => g.pre != null).map(g => [g.id, g.pre]));
+  const b = () => ({ n: 0, w: 0, e: 0, v: 0 });
+  const G = { light: b(), nocarry: b(), fine: b() };
+  for (const e of loadAllGameData()) {
+    const p = pre.get(e.id); if (p == null || (e.actualWinner !== "blue" && e.actualWinner !== "red")) continue;
+    if (!leagueInScope(e.league, e)) continue;
+    for (const side of ["blue", "red"]) {
+      const d = gameDmg(e, side); if (!d) continue;
+      const exp = side === "blue" ? p : 1 - p, won = e.actualWinner === side ? 1 : 0;
+      const add = x => { x.n++; x.w += won; x.e += exp; x.v += exp * (1 - exp); };
+      if (d.light) { add(G.light); if (!d.carries) add(G.nocarry); } else add(G.fine);
+    }
+  }
+  if (G.light.n + G.fine.n < 40) return "";
+  const row = (label, x) => x.n ? `<div style="display:grid;grid-template-columns:minmax(0,1fr) 60px 74px 90px;gap:6px;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;align-items:baseline;">
+      <span>${label}</span><span style="text-align:right;">${x.n}</span><span style="text-align:right;">${x.w} won</span>
+      <span style="text-align:right;font-weight:700;color:${x.w - x.e < -2 * Math.sqrt(x.v) ? "var(--red)" : x.w - x.e > 2 * Math.sqrt(x.v) ? "var(--green)" : "var(--text)"};">${x.w - x.e >= 0 ? "+" : ""}${(x.w - x.e).toFixed(1)} <span class="tiny muted">±${(2 * Math.sqrt(x.v)).toFixed(1)}</span></span></div>` : "";
+  return `<div class="tiny muted" style="margin-bottom:6px;line-height:1.6;">Each side's damage from your pick types (Carry 1.5, Utility and Bruiser ½, the rest 0); light means no Carry, or under ${DMG_LINE}. Last column: wins against what the players alone said before the draft; past the ± range it's unlikely to be luck.</div>
+    <div style="display:grid;grid-template-columns:minmax(0,1fr) 60px 74px 90px;gap:6px;font-size:10.5px;color:var(--muted);"><span></span><span style="text-align:right;">Sides</span><span style="text-align:right;">Won</span><span style="text-align:right;">vs expected</span></div>
+    ${row("⚠ Light on damage", G.light)}${row(" of those, no Carry", G.nocarry)}${row("Damage fine", G.fine)}`;
 }
 // "Played as" on the Match history panel: tap a pick to cycle its type for this game.
 function mhPickType(id, side, i) {
@@ -20264,6 +20336,7 @@ function renderDraftRecord() {
   // model and your read, each as a pick of the winner, and who was right when
   // they split.
   try { const h = drDisagreeHtml(rows); if (h) html += card("When the models disagree", h, "Where the voices split is where the information is: each one's record on the games where it was the odd one out."); } catch (err) {}
+  try { const h = dmgRecordHtml(); if (h) html += card("Light on damage", h, "Whether a side with no Carry, or little damage, wins less than its players say it should."); } catch (e) { logAppError("render", e.message, "dmgRecordHtml"); }
   html += card("Skill or luck checks (tak)", `<details${_skOpen ? " open" : ""} ontoggle="_skOpen = this.open; if (this.open) skRender()"><summary style="cursor:pointer;font-size:12.5px;">Open the checks <span style="color:var(--muted);">(they take a moment on a full history)</span></summary><div id="sk-body" style="margin-top:8px;"></div></details>`,
     "tak's tests on your data: luck against skill in drafting, each on your reads and on the draft judge side by side.");
   try { const h = drUpsetHtml(rows); if (h) html += card("Upset reads", h, "Your reads that backed the underdog, scored as wins above what team strength expected."); } catch (err) {}
@@ -27651,6 +27724,7 @@ function renderLogLab() {
       <div style="width:${(p * 100).toFixed(1)}%;background:rgba(91,140,255,.35);display:flex;align-items:center;padding-left:8px;">${B} ${pc(p)}</div>
       <div style="flex:1;background:rgba(255,91,91,.28);display:flex;align-items:center;justify-content:flex-end;padding-right:8px;">${pc(1 - p)} ${Rd}</div></div>
     ${draftJudgeHtml(draftJudgeOf(r), B, Rd, false)}
+    ${dmgLogHtml(inp)}
     ${r.range ? `<div style="font-size:11px;color:var(--muted);margin-top:6px;" title="How sure the player model is: how well the ten ratings are pinned down by games played, plus, across regions, how many international games connect the two leagues.">${B} ${r.range.note}</div>` : ""}
     ${r.slump && r.slump.pts >= 0.5 ? `<div style="font-size:11px;color:var(--yellow);margin-top:6px;">${r.slump.side === "blue" ? B : Rd} played an international ${Math.max(0, Math.round((Date.now() - Date.parse(r.slump.since)) / 864e5))} days ago: the model takes ${r.slump.pts.toFixed(1)} points off them (teams have done worse than expected for three weeks after one).</div>` : ""}
     <div style="display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);margin-top:6px;">
@@ -29623,6 +29697,7 @@ function syncSettingsKeys() {
     laneSolo:        SOLO_KEY,
     champTypes:      CHAMP_TYPE_KEY,
     champPositions:  CHAMP_POS_KEY,
+    lightDamage:     DMG_KEY,
     gamePickTypes:   GAME_TYPE_KEY,
     hiddenLeagues:   HIDDEN_LEAGUES_KEY,
     // Import and repair status were kept per browser, so each device showed its
@@ -29671,7 +29746,7 @@ function syncBlank(raw) {
 }
 // Rankings and draft-review ratings are kept per game, so two copies merge
 // game by game instead of one replacing the other.
-const SYNC_MERGE_BY_GAME = new Set(["reviews", "annotations", "closeness", "firstSelection", "firstSelChoice", "gamePickTypes"]);
+const SYNC_MERGE_BY_GAME = new Set(["reviews", "annotations", "closeness", "firstSelection", "firstSelChoice", "gamePickTypes", "lightDamage"]);
 
 function collectChangedSettings(full) {
   // Record which build this device is running so the change-detection hash
