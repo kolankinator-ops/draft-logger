@@ -1844,6 +1844,11 @@ details.mp-old>summary span{font-size:11px}
 </div>
 
 <!-- TIERS -->
+<div class="screen" id="screen-champtypes">
+  <div style="font-size:15px;font-weight:600;margin-bottom:6px;">Champion types</div>
+  <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Sort champions into pick types. Set one type for everywhere, or a different one in each position a champion is played; mark the positions it can go (grey ones come from the games). Anything you leave alone keeps Riot's class. A single game can still be changed from its chips in Match history.</div>
+  <div id="ct-controls"></div><div id="ct-list"></div>
+</div>
 <div class="screen" id="screen-tiers">
   <div style="font-size:15px;font-weight:600;margin-bottom:6px;">League tiers</div>
   <div style="font-size:12px;color:var(--muted);margin-bottom:16px;line-height:1.6;">
@@ -2785,7 +2790,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.14-b295";
+const BUILD_VERSION = "2026.12.14-b296";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -12852,8 +12857,12 @@ setInterval(() => { try { statSync(); } catch (e) {} }, 30 * 60000);
 // doesn't fit the champion's usual role, like full-lethality Jarvan.
 const CHAMP_TYPE_KEY = "draftlogger_champ_types_v1";       // synced: { champKey: type }
 const GAME_TYPE_KEY = "draftlogger_game_pick_types_v1";    // synced: { gameId: { blue: [type|null ×5], red: [...] } }
-const PICK_TYPES = ["tank", "engage", "enchanter", "bruiser", "carry"];
-const PICK_TYPE_LABEL = { tank: "Tank", engage: "Engage support", enchanter: "Enchanter", bruiser: "Bruiser", carry: "Carry" };
+// "util" is the Utility type (picked for what it sets up: Annie, Ashe…). The
+// older "utility" value, from before tanks and supports were split, still
+// reads as Enchanter.
+const PICK_TYPES = ["tank", "engage", "enchanter", "bruiser", "util", "carry"];
+const PICK_TYPE_LABEL = { tank: "Tank", engage: "Engage support", enchanter: "Enchanter", bruiser: "Bruiser", util: "Utility", carry: "Carry" };
+const PICK_TYPE_COLOR = { tank: "#9fa8da", engage: "#4db6ac", enchanter: "#4fc3f7", bruiser: "#ffb74d", util: "#ce93d8", carry: "#ef5350" };
 const pickTypeFix = t => t === "utility" ? "enchanter" : t;
 let _ctCache = null, _ctKey = "";
 function loadChampTypes() { try { return JSON.parse(localStorage.getItem(CHAMP_TYPE_KEY) || "{}") || {}; } catch (e) { return {}; } }
@@ -12867,7 +12876,7 @@ function riotPickType(champ, i) {
   if (t === "Mage" && t2 === "Support" && sup) return "enchanter";
   return t === "Fighter" ? "bruiser" : "carry";
 }
-function champPickType(champ, i) { const k = normChamp(champ); return (k && pickTypeFix(loadChampTypes()[k])) || riotPickType(champ, i); }
+function champPickType(champ, i) { const k = normChamp(champ); return (k && champTypeAt(k, i)) || riotPickType(champ, i); }
 function pickType(champ, gameId, side, i) {
   if (gameId != null) { const g = loadGamePickTypes()[gameId]; const t = g && g[side] && g[side][i]; if (t) return pickTypeFix(t); }
   return champPickType(champ, i);
@@ -12880,13 +12889,110 @@ function setChampType(champKey, type) {
 }
 function champTypeCtlHtml(champKey) {
   if (!champAttrs(champKey)) return "";
-  const mine = pickTypeFix(loadChampTypes()[champKey] || ""), riot = riotPickType(champKey);
+  const mine = champTypeAt(champKey, null) || "", riot = riotPickType(champKey);
   const esc = String(champKey).replace(/'/g, "\\'");
   return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin:4px 0 8px;color:var(--muted);">Pick type
     <select onchange="setChampType('${esc}', this.value)" style="width:auto;font-size:11px;padding:2px 6px;">
       <option value=""${mine ? "" : " selected"}>${PICK_TYPE_LABEL[riot] || "—"}${riotPickType(champKey, 4) !== riot ? ` (${PICK_TYPE_LABEL[riotPickType(champKey, 4)].toLowerCase()} when played support)` : " (Riot's class)"}</option>
       ${PICK_TYPES.map(t => `<option value="${t}"${mine === t ? " selected" : ""}>${PICK_TYPE_LABEL[t]}</option>`).join("")}
     </select>${mine ? `<span style="color:var(--yellow);">yours</span>` : ""}</div>`;
+}
+// ── Champion types page ──────────────────────────────────────────────────────
+// Your own sort of every champion into pick types. A champion can be one type
+// everywhere, or a different type in each position it's played (Seraphine:
+// Enchanter in support, Utility mid). Positions are yours to set too; until
+// you do, the ones it's actually been played in show in grey. Anything you
+// leave alone keeps Riot's class. One game can still be changed from its chips
+// in Match history.
+const CHAMP_POS_KEY = "draftlogger_champ_positions_v1";     // synced: { champKey: ["top","mid"] }
+const CT_POS = ["top", "jungle", "mid", "bot", "support"];
+const CT_POS_LABEL = { top: "Top", jungle: "Jungle", mid: "Mid", bot: "Bot", support: "Support" };
+function loadChampPositions() { try { return JSON.parse(localStorage.getItem(CHAMP_POS_KEY) || "{}") || {}; } catch (e) { return {}; } }
+// Your type for a champion in a slot (0 top … 4 support), or null for Riot's.
+function champTypeAt(k, i) {
+  const v = loadChampTypes()[k]; if (!v) return null;
+  if (typeof v === "string") return pickTypeFix(v) || null;
+  const at = i != null && i >= 0 ? v[CT_POS[i]] : null;
+  return pickTypeFix(at || v.all || "") || null;
+}
+function setChampTypeAt(k, pos, type) {
+  const m = loadChampTypes(); let v = m[k];
+  v = typeof v === "string" ? { all: v } : { ...(v || {}) };
+  if (type && PICK_TYPES.includes(type)) v[pos] = type; else delete v[pos];
+  const keys = Object.keys(v);
+  if (!keys.length) delete m[k]; else if (keys.length === 1 && keys[0] === "all") m[k] = v.all; else m[k] = v;
+  localStorage.setItem(CHAMP_TYPE_KEY, JSON.stringify(m)); try { requestSync(); } catch (e) {}
+  _ctCache = null;
+}
+function toggleChampPos(k, pos, playedCsv) {
+  const m = loadChampPositions();
+  const cur = new Set(m[k] || String(playedCsv || "").split(",").filter(Boolean));
+  if (cur.has(pos)) cur.delete(pos); else cur.add(pos);
+  if (cur.size) m[k] = CT_POS.filter(p => cur.has(p)); else delete m[k];
+  localStorage.setItem(CHAMP_POS_KEY, JSON.stringify(m)); try { requestSync(); } catch (e) {}
+  renderChampTypes();
+}
+function resetChampPos(k) { const m = loadChampPositions(); delete m[k]; localStorage.setItem(CHAMP_POS_KEY, JSON.stringify(m)); try { requestSync(); } catch (e) {} renderChampTypes(); }
+let _ctPlayed = null, _ctPlayedKey = "";
+function champsPlayed() {
+  loadAllGameData();
+  if (_ctPlayed && _ctPlayedKey === _allGamesKey) return _ctPlayed;
+  const m = new Map();
+  for (const e of loadAllGameData()) for (const side of ["blue", "red"]) (e.champions?.[side] || []).forEach((c, i) => {
+    const k = normChamp(c); if (!k || i > 4) return;
+    const x = m.get(k) || { k, name: c, n: 0, pos: [0, 0, 0, 0, 0] }; x.n++; x.pos[i]++; m.set(k, x);
+  });
+  if (_champAttrs) for (const k of Object.keys(_champAttrs)) if (!m.has(k)) m.set(k, { k, name: (_champAttrs[k] && _champAttrs[k].name) || k, n: 0, pos: [0, 0, 0, 0, 0] });
+  _ctPlayed = m; _ctPlayedKey = _allGamesKey; return m;
+}
+const _ctView = { q: "", show: "all", pos: "", sort: "played" };
+function ctSet(k, v) { _ctView[k] = v; renderChampTypes(); }
+function renderChampTypes() {
+  const el = document.getElementById("ct-list"); if (!el) return;
+  const ctl = document.getElementById("ct-controls");
+  if (ctl && !ctl.dataset.ready) {
+    ctl.dataset.ready = "1";
+    ctl.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+      <input placeholder="Find a champion" oninput="ctSet('q', this.value)" style="flex:1;min-width:140px;font-size:12px;padding:6px 8px;">
+      <select onchange="ctSet('show', this.value)" style="font-size:12px;padding:5px 8px;"><option value="all">Every champion</option><option value="riot">Not sorted by you yet</option><option value="mine">Sorted by you</option>${PICK_TYPES.map(t => `<option value="t:${t}">${PICK_TYPE_LABEL[t]}</option>`).join("")}</select>
+      <select onchange="ctSet('pos', this.value)" style="font-size:12px;padding:5px 8px;"><option value="">Any position</option>${CT_POS.map(p => `<option value="${p}">${CT_POS_LABEL[p]}</option>`).join("")}</select>
+      <select onchange="ctSet('sort', this.value)" style="font-size:12px;padding:5px 8px;"><option value="played">Most played</option><option value="az">A–Z</option></select></div>`;
+  }
+  if (!_champAttrs) { el.innerHTML = `<div class="tiny muted">Loading champions from Riot…</div>`; setTimeout(() => { if (_champAttrs) renderChampTypes(); }, 2000); return; }
+  const types = loadChampTypes(), posMap = loadChampPositions(), q = _ctView.q.trim().toLowerCase();
+  const col = PICK_TYPE_COLOR;
+  let list = [...champsPlayed().values()].filter(x => champAttrs(x.k));
+  if (q) list = list.filter(x => String(x.name).toLowerCase().includes(q));
+  const playedPos = x => { const tot = x.pos.reduce((a, b) => a + b, 0); return CT_POS.filter((p, i) => x.pos[i] >= 3 && x.pos[i] >= tot * 0.08); };
+  const posOf = x => posMap[x.k] || playedPos(x);
+  if (_ctView.pos) list = list.filter(x => posOf(x).includes(_ctView.pos));
+  if (_ctView.show === "riot") list = list.filter(x => !types[x.k]);
+  if (_ctView.show === "mine") list = list.filter(x => types[x.k]);
+  if (_ctView.show.startsWith("t:")) { const t = _ctView.show.slice(2); list = list.filter(x => { const ps = posOf(x); return (ps.length ? ps : ["mid"]).some(p => (champTypeAt(x.k, CT_POS.indexOf(p)) || riotPickType(x.k, CT_POS.indexOf(p))) === t); }); }
+  list.sort(_ctView.sort === "az" ? (a, b) => String(a.name).localeCompare(String(b.name)) : (a, b) => b.n - a.n || String(a.name).localeCompare(String(b.name)));
+  const mineCount = Object.keys(types).length;
+  const sel = (k, pos, i) => {
+    const v = types[k], own = typeof v === "string" ? (pos === "all" ? v : "") : (v && v[pos]) || "";
+    const riot = riotPickType(k, i == null ? undefined : i), base = pos === "all" ? riot : (champTypeAt(k, null) && typeof v !== "string" && v && v.all ? v.all : (typeof v === "string" ? v : riot));
+    const shown = pickTypeFix(own) || base;
+    return `<select onchange="setChampTypeAt('${String(k).replace(/'/g, "\\'")}', '${pos}', this.value); renderChampTypes();" style="font-size:11.5px;padding:3px 6px;border-color:${col[shown] || "var(--border)"};${own ? "" : "color:var(--muted);"}">
+      <option value="">${pos !== "all" && v && (typeof v === "string" || v.all) ? "Same as all: " : "Riot: "}${PICK_TYPE_LABEL[base] || "–"}</option>
+      ${PICK_TYPES.map(t => `<option value="${t}"${pickTypeFix(own) === t ? " selected" : ""}>${PICK_TYPE_LABEL[t]}</option>`).join("")}</select>`;
+  };
+  el.innerHTML = `<div class="tiny muted" style="margin-bottom:8px;">${list.length} champion${list.length === 1 ? "" : "s"} · ${mineCount} sorted by you</div>` + list.slice(0, 400).map(x => {
+    const k = x.k, esc = String(k).replace(/'/g, "\\'"), mineP = posMap[k], ps = posOf(x), played = playedPos(x);
+    const chips = CT_POS.map((p, i) => { const on = ps.includes(p); return `<button onclick="toggleChampPos('${esc}', '${p}', '${played.join(",")}')" title="${x.pos[i]} game${x.pos[i] === 1 ? "" : "s"} ${CT_POS_LABEL[p].toLowerCase()}" style="font-size:10.5px;padding:2px 7px;border-radius:10px;border:1px ${mineP ? "solid" : "dashed"} ${on ? "var(--accent)" : "var(--border)"};background:${on ? "rgba(120,170,255,.16)" : "transparent"};color:${on ? "var(--text)" : "var(--muted)"};">${CT_POS_LABEL[p]}${x.pos[i] ? ` ${x.pos[i]}` : ""}</button>`; }).join("");
+    const per = ps.length > 1 ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${ps.map(p => `<span class="tiny muted" style="display:flex;align-items:center;gap:4px;">${CT_POS_LABEL[p]} ${sel(k, p, CT_POS.indexOf(p))}</span>`).join("")}</div>` : "";
+    return `<div style="padding:8px 0;border-bottom:1px solid var(--border);">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <img src="${champIconUrl(x.name)}" alt="" style="width:26px;height:26px;border-radius:5px;" onerror="this.style.visibility='hidden'">
+        <b style="min-width:92px;font-size:13px;">${drEsc(x.name)}</b>
+        <span class="tiny muted" style="min-width:52px;">${x.n.toLocaleString()} game${x.n === 1 ? "" : "s"}</span>
+        ${sel(k, "all", ps.length === 1 ? CT_POS.indexOf(ps[0]) : null)}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;align-items:center;">${chips}${mineP ? `<button class="btn btn-ghost" style="font-size:10px;padding:1px 6px;" onclick="resetChampPos('${esc}')">use games</button>` : `<span class="tiny muted">from games</span>`}</div>${per}
+    </div>`;
+  }).join("") + (list.length > 400 ? `<div class="tiny muted" style="margin-top:8px;">Showing 400 of ${list.length}: search to find the rest.</div>` : "");
 }
 // "Played as" on the Match history panel: tap a pick to cycle its type for this game.
 function mhPickType(id, side, i) {
@@ -12905,7 +13011,7 @@ function mhPickType(id, side, i) {
 function mhPickTypeHtml(e) {
   if (!seasonEditable(e) || !(e.champions?.blue || []).some(Boolean)) return "";
   const id = mhJsId(e.id), g = loadGamePickTypes()[e.id] || {};
-  const col = { tank: "#9fa8da", engage: "#4db6ac", enchanter: "#4fc3f7", bruiser: "#ffb74d", carry: "#ef5350" };
+  const col = PICK_TYPE_COLOR;
   const row = side => `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;">
       <span style="color:${side === "blue" ? "var(--blue)" : "var(--red)"};font-size:11px;min-width:34px;">${side === "blue" ? e.blueTeam : e.redTeam}</span>
       ${(e.champions[side] || []).map((c, i) => { if (!c) return ""; const t = pickType(c, e.id, side, i), own = !!(g[side] && g[side][i]);
@@ -13143,7 +13249,7 @@ function renderPlayerProfiles() {
               return ` \u00B7 <span style="color:${col};" title="How far your rank for him sits above his ranked teammates' average in the same games (${c.carryN} games)">carry ${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(1)}</span>`;
             })()}</div>
             ${(() => {
-              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry", bruiser: "bruiser", tank: "tank", engage: "engage", enchanter: "enchanter" });
+              const h = typeSplitHtml(playerTypeSplit(name), 4, { carry: "carry", util: "utility", bruiser: "bruiser", tank: "tank", engage: "engage", enchanter: "enchanter" });
               return h ? `<div style="font-size:11px;" title="Carry: champions Riot classes as mages, assassins or marksmen. Bruiser: fighters. Tank: tanks outside support. Engage: engage supports. Enchanter: enchanter supports. Wins against the Model Lab's pre-draft chance in the same games. At least 4 games of a type.">${h}</div>` : "";
             })()}
             ${(() => {
@@ -13347,7 +13453,7 @@ function renderTeamDrafts() {
       <div style="min-width:0;"><div style="font-weight:600;font-size:13px;"><span style="color:var(--muted);font-weight:400;font-size:11px;display:inline-block;width:20px;">${i + 1}</span>${r.label}</div>
         <div style="font-size:11px;margin-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:${view === "coaches" ? "normal;color:var(--muted)" : "nowrap"};">${sub}</div>
         ${(() => { if (view === "coaches") return ""; const ts = champTypeSplits(); const sp = ts && ts.teams.get(resolveTeam(r.team) || r.team);
-          const h = typeSplitHtml(sp, 4, { tank: "tank-heavy", bruiser: "bruiser-heavy", carry: "carry-heavy", engage: "engage support", enchanter: "enchanter" });
+          const h = typeSplitHtml(sp, 4, { tank: "tank-heavy", bruiser: "bruiser-heavy", carry: "carry-heavy", util: "utility-heavy", engage: "engage support", enchanter: "enchanter" });
           return h ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Tank-heavy: 2 or more tanks in the five; engage support / enchanter: which kind of support the draft had; bruiser-heavy: 2 or more fighters; carry-heavy: 3 or more mages, assassins or marksmen. A draft can count in more than one. Wins against the Model Lab's pre-draft chance in those games. At least 4 games each.">${h}</div>` : ""; })()}
         ${r.dElig ? `<div style="font-size:10.5px;color:var(--muted);margin-left:20px;" title="Games where you tagged at least one of its players Drafted out, of its ranked games you've gone through with context; and close losses you put down to the draft">Drafted out in ${r.dOut || 0} of ${r.dElig}${r.dClose ? ` \u00B7 ${r.dClose} close loss${r.dClose === 1 ? "" : "es"} put down to the draft` : ""}</div>` : ""}</div>
       <div class="td-num"><b style="color:${r.my == null ? "var(--muted)" : myColor(r.my)};">${fmtMy(r.my)}</b><span>${r.mine.length ? r.mine.length + "g" : (r.played ? "0 of " + r.played + "g" : "")}</span></div>
@@ -21321,7 +21427,7 @@ function scoutReportHtml(D) {
   const esc = drEsc, r = ([w, n]) => n ? `${w}-${n - w} <span class="m">${Math.round(w / n * 100)}%</span>` : "–";
   const chips = list => list.map(x => `<span class="ch">${esc(x.c)} <b>${x.w}-${x.t - x.w}</b></span>`).join(" ");
   const lo = D.lose;
-  const tlabel = { tank: "tank", engage: "engage sup", enchanter: "enchanter", bruiser: "bruiser", carry: "carry" };
+  const tlabel = { tank: "tank", engage: "engage sup", enchanter: "enchanter", bruiser: "bruiser", util: "utility", carry: "carry" };
   const typeRow = m => Object.entries(tlabel).filter(([t]) => m[t]).map(([t, l]) => `${l} ${m[t]}`).join(" · ") || "–";
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(D.name)} scouting report</title><style>
     body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#111;max-width:760px;margin:24px auto;padding:0 18px;font-size:13px;line-height:1.5}
@@ -29516,6 +29622,7 @@ function syncSettingsKeys() {
     closeness:       CLOSE_KEY,
     laneSolo:        SOLO_KEY,
     champTypes:      CHAMP_TYPE_KEY,
+    champPositions:  CHAMP_POS_KEY,
     gamePickTypes:   GAME_TYPE_KEY,
     hiddenLeagues:   HIDDEN_LEAGUES_KEY,
     // Import and repair status were kept per browser, so each device showed its
@@ -37171,6 +37278,7 @@ const NAV_ITEMS = [
   { id: "teamdrafts", label: "\u{1F3AF} Team drafts" },
   { id: "draftrecord", label: "\u{1F4CB} Draft record" },
   { id: "champions",  label: "Champions" },
+  { id: "champtypes", label: "Champion types" },
   { id: "tiers",      label: "\u2696 Tiers" },
   { id: "model",      label: "\u{1F4CA} Model" },
   { id: "stats",      label: "My Stats" },
@@ -37430,6 +37538,7 @@ function show(screen) {
     if (screen === "log") { try { renderLogLab(); } catch(e) {} }
     if (screen === "teams")      { renderTeamRatings(); renderTeamsList(); }
     if (screen === "tiers")     renderTiers();
+    if (screen === "champtypes") { try { renderChampTypes(); } catch (e) { logAppError("render", e.message, "renderChampTypes"); } }
     // renderHighConfidence() was removed with its card but the call was left
     // behind, throwing on every visit to this screen. Each call is guarded now
     // so one missing renderer cannot take down the rest of the page.
@@ -40570,4 +40679,4 @@ self.addEventListener("notificationclick", e => {
 </script>
 
 
-<div style="position: fixed; left: 10px; right: 10px; bottom: 10px; z-index: 9998; background: var(--surface); border: 1px solid var(--yellow); border-radius: 10px; padding: 10px 12px; font-size: 12.5px;"><b style="color:var(--yellow);">Last time the app got stuck opening "settings".</b> It opened Home instead. <button class="btn btn-ghost" style="font-size:11px;padding:2px 8px;margin-left:6px;" onclick="this.parentElement.remove()">OK</button></div></body></html>
+</body></html>
