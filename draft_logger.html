@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.13-b284";
+const BUILD_VERSION = "2026.12.13-b285";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -8948,7 +8948,7 @@ function mhPickLeague(v) {
   const sel = document.getElementById("mh-league");
   if (sel && sel.value !== v) sel.value = v;
   const rg = document.getElementById("mh-range");
-  if (v && rg) rg.value = "0";
+  if (v && rg && !String(rg.value).startsWith("ev:")) rg.value = "0";   // "Since First Stand" etc. stay as picked
   _mhLimit = 400;
   renderMatchHistory();
 }
@@ -8973,10 +8973,12 @@ function mhGames() {
   const ssel = document.getElementById("mh-season");
   if (ssel) {
     const ys = [...new Set(loadAllGameDataWithPreseason().map(e => seasonOf(e).season).filter(Boolean))].sort((a, b) => b - a);
-    // Opens on the newest season (the one you're working through); "All seasons"
-    // is still there. Without this, oldest first began in last year's games.
+    // Opens on the newest season with regular games (the one you're working
+    // through); "All seasons" is still there. Offseason events after the Worlds
+    // final count as next season's preseason, and opening there emptied the
+    // "Since First Stand" choices.
     let cur = ssel.value;
-    if (!_mhSeasonSet && ys.length) { cur = String(ys[0]); _mhSeasonSet = true; }
+    if (!_mhSeasonSet && ys.length) { cur = String(mhNewestPlayedSeason() || ys[0]); _mhSeasonSet = true; }
     ssel.innerHTML = `<option value="">All seasons</option>` + ys.map(y => `<option value="${y}"${String(y) === cur ? " selected" : ""}>${y}${y < FIRST_EDITABLE_SEASON ? " (read-only)" : ""}</option>`).join("");
   }
   const seasonPick = Number((ssel || {}).value || 0);
@@ -9041,6 +9043,20 @@ function mhGames() {
     row.gameNum = row.e.gameNumber || (seriesTotal[row.seriesKey] - row.inferredNum + 1);
     row.seriesLen = seriesTotal[row.seriesKey];
   }
+  // Rewatch pace: every game in this view (all filters but the needs menu),
+  // and how many of them still need your input.
+  try {
+    const ctx = { reviews: loadReviews(), close: loadCloseness(), fs: loadFirstSel(), fsc: loadFsChoice() };
+    // Watched = ranked (all ten players); the rest of the rewatch inputs are counted apart.
+    let total = 0, left = 0, partial = 0;
+    for (const row of out) {
+      if (!seasonEditable(row.e)) continue;
+      total++;
+      if (Object.keys(ctx.reviews[row.e.id] || {}).length < 10) { left++; continue; }   // cheap check first
+      if (gameNeeds({ ...row.e, gameNumber: row.e.gameNumber || row.gameNum }, ctx).length) partial++;
+    }
+    _mhPaceCounts = { total, left, partial };
+  } catch (err) { _mhPaceCounts = null; }
   // Rewatch queue: keep whole series where any game still needs something.
   const need = (document.getElementById("mh-need") || {}).value || "";
   if (need === "check") {
@@ -9070,6 +9086,11 @@ function mhGames() {
 // season shown (the newest season under All seasons), or a day you pick.
 const MH_VIEW_KEY = "draftlogger_mh_view_v1";
 const MH_EVENTS = ["First Stand", "MSI", "Esports World Cup", "Worlds"];
+function mhNewestPlayedSeason() {
+  let y = 0;
+  for (const e of loadAllGameDataWithPreseason()) { const so = seasonOf(e); if (so.season && !so.pre && so.season > y) y = so.season; }
+  return y;
+}
 let _mhViewRestored = false, _mhEvCache = null;
 function mhEventStarts(year) {
   loadAllGameData();   // first, so the key below is current
@@ -9091,7 +9112,7 @@ function mhRangeCutoff(seasonPick) {
   if (!_mhViewRestored) { _mhViewRestored = true; try { localStorage.removeItem(MH_VIEW_KEY); } catch (e) {} }
   if (!rsel) return "";
   let year = seasonPick;
-  if (!year) { const ys = loadAllGameDataWithPreseason().map(e => seasonOf(e).season).filter(Boolean); year = ys.length ? Math.max(...ys) : 0; }
+  if (!year) year = mhNewestPlayedSeason();
   // Until the stored games have loaded, only your own logged games are in, so
   // every event is offered (dates fill in once loading is done) rather than
   // dropping the ones that aren't visible yet.
@@ -9378,30 +9399,25 @@ async function paceSeasonFetch() {
   } catch (e) {}
   finally { _paceBusy = false; }
 }
+let _mhPaceCounts = null;
 function rewatchPace() {
-  const lg = mhLeague();
-  const all = loadAllGameDataWithPreseason().filter(e => !e.isStandaloneBet && e.date && (e.actualWinner === "blue" || e.actualWinner === "red") && seasonEditable(e)
-    && (lg ? resolveLeague(e.league || "") === lg : leagueInScope(e.league, e) && isLeagueVisible(e.league || "")));
-  // Where you started: the first First Stand game of the first editable season.
-  const fsGames = all.filter(e => /first\s*stand/i.test(String(e.league || "")) && String(e.date).startsWith(String(FIRST_EDITABLE_SEASON)));
-  const start = fsGames.length ? fsGames.map(e => localDayKey(e.date)).sort()[0] : `${FIRST_EDITABLE_SEASON}-03-16`;
-  const today = localDateStr();
-  const reviews = loadReviews();
-  const inRange = all.filter(e => { const d = localDayKey(e.date); return d >= start && d <= today; });
-  const left = inRange.filter(e => Object.keys(reviews[e.id] || {}).length < 10);
+  const C = _mhPaceCounts; if (!C) return null;
   let c = null; try { c = JSON.parse(localStorage.getItem(PACE_KEY) || "null"); } catch (e) {}
   const ss = c && c.date ? { date: c.date, src: `first ${c.league || "major-league"} match on Riot's schedule` } : PACE_FALLBACK;
+  const today = localDateStr();
   const days = Math.max(0, Math.round((Date.parse(ss.date + "T12:00:00") - Date.parse(today + "T12:00:00")) / 864e5));   // today counts, the start day doesn't
-  return { start, total: inRange.length, done: inRange.length - left.length, left: left.length, season: ss, days, perDay: days ? Math.ceil(left.length / days) : left.length };
+  return { total: C.total, left: C.left, partial: C.partial || 0, done: C.total - C.left, season: ss, days, perDay: days ? Math.ceil(C.left / days) : C.left };
 }
 function renderRewatchPace() {
   const el = document.getElementById("mh-pace"); if (!el) return;
   const P = rewatchPace();
-  if (!P.total) { el.innerHTML = ""; return; }
+  if (!P || !P.total) { el.innerHTML = ""; return; }
+  const rsel = document.getElementById("mh-range");
+  const view = [mhLeague(), rsel && rsel.selectedOptions[0] ? rsel.selectedOptions[0].textContent : ""].filter(Boolean).join(" \u00B7 ");
   const fmt = d => new Date(d + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
   el.innerHTML = `<div style="background:var(--bg);border:1px solid var(--border);border-radius:9px;margin-bottom:10px;padding:9px 11px;font-size:12.5px;line-height:1.6;">
     <b>Rewatch pace:</b> ${P.left ? `<b style="color:var(--yellow);">${P.perDay} game${P.perDay === 1 ? "" : "s"} a day</b> to finish before the season starts` : `<b style="color:var(--green);">all caught up</b>`}
-    <div style="font-size:11.5px;color:var(--muted);">${P.left.toLocaleString()} of ${P.total.toLocaleString()} games since ${fmt(P.start)} still need ranks (${P.done.toLocaleString()} done)${mhLeague() ? ` in ${drEsc(mhLeague())}` : ""} · ${P.days} day${P.days === 1 ? "" : "s"} left, counting today, until ${fmt(P.season.date)} (${drEsc(P.season.src)}).</div></div>`;
+    <div style="font-size:11.5px;color:var(--muted);"><b style="color:var(--text);">${P.left.toLocaleString()}</b> game${P.left === 1 ? "" : "s"} left to watch of ${P.total.toLocaleString()} in this view${view ? ` (${drEsc(view)})` : ""}, ${P.done.toLocaleString()} done · ${P.days} day${P.days === 1 ? "" : "s"} left, counting today, until ${fmt(P.season.date)} (${drEsc(P.season.src)}).${P.partial ? ` ${P.partial.toLocaleString()} of the watched games still miss closeness or First Selection.` : ""}</div></div>`;
 }
 // ── LPL series to fill ───────────────────────────────────────────────────────
 // Riot's schedule has every LPL series and its score but not the games, so each
