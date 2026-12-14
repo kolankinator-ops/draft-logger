@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.13-b289";
+const BUILD_VERSION = "2026.12.14-b290";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -9228,7 +9228,7 @@ function renderMatchHistory() {
   try { upsetPrepare(); } catch (e) {}
   // The two panels above the list draw just after it, so the list never waits on them.
   setTimeout(() => { try { renderLplSlots(); lplSchedFetch(); } catch (e) {} try { renderRewatchPace(); paceSeasonFetch(); } catch (e) {} }, 0);
-  const sc = document.getElementById("mh-scope"); if (sc) sc.innerHTML = loadingNoteHtml() + scopeBannerHtml();
+  const sc = document.getElementById("mh-scope"); if (sc) sc.innerHTML = loadingNoteHtml() + serverMatchHtml() + scopeBannerHtml();
   const pe = document.getElementById("mh-patch"); if (pe) pe.innerHTML = patchPickerHtml("renderMatchHistory");
   const sb = document.getElementById("mh-spoiler-btn");
   const hide = !spoilersOn();
@@ -16349,6 +16349,9 @@ let _dedupeBusy = false;
 function autoDedupeBulk() {
   if (isTestCopy()) return 0;
   if (_dedupeBusy) return 0;
+  // A device out of step with the server never removes anything: what looks
+  // like a duplicate on a partial copy can be the only copy of a game elsewhere.
+  if (syncConfigured() && !(_srvMatch && _srvMatch.ok)) return 0;
   const bulk = loadBulkEntries();
   if (!bulk.length) return 0;
   _dedupeBusy = true;
@@ -17584,9 +17587,16 @@ function twoInputProb(inputs, excludeKey, blueTeam, redTeam) {
 // Plain logistic regression, batch gradient descent. Three inputs, so nothing
 // fancier is warranted — and unlike the factor stack it cannot double-count,
 // because the fit sees the inputs together.
-function fitLogistic(X, y, iters) {
+// Long reports give the page a moment every ~40 ms of work, so it never
+// freezes while they run on a big store.
+let _breathAt = 0;
+async function breathe(ms) {
+  const n = performance.now();
+  if (n - _breathAt > (ms || 40)) { await new Promise(r => setTimeout(r, 0)); _breathAt = performance.now(); }
+}
+function fitLogistic(X, y, iters, w0) {
   const d = X[0].length;
-  let w = new Array(d).fill(0);
+  let w = w0 ? w0.slice() : new Array(d).fill(0);
   const lr = 0.4;
   for (let it = 0; it < (iters || 220); it++) {
     const grad = new Array(d).fill(0);
@@ -18345,9 +18355,13 @@ async function runDataModelCheck() {
   let n = 0, hit = 0, ll = 0, blue = 0;
   const buck = {};
   const feat = {}; DATA_FEATURES.forEach(f => feat[f] = { n: 0, hit: 0 });
+  let wPrev = null;
   for (let start = START; start < rows.length; start += BLOCK) {
     const past = rows.slice(0, start);
-    const w = fitLogistic(past.map(r => r.x), past.map(r => r.y), 500);
+    // Warm-started from the last block's fit: the same answer in a fraction of
+    // the work, so each block no longer holds the page for a second or more.
+    const w = fitLogistic(past.map(r => r.x), past.map(r => r.y), wPrev ? 150 : 500, wPrev);
+    wPrev = w;
     for (let i = start; i < Math.min(start + BLOCK, rows.length); i++) {
       const p = logisticP(w, rows[i].x), y = rows[i].y, ok = (p >= 0.5) === (y === 1);
       n++; hit += ok ? 1 : 0; blue += y;
@@ -19828,7 +19842,7 @@ function drExportCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
-function runTwoInputCheck() {
+async function runTwoInputCheck() {
   const el = document.getElementById("twoinput-results");
   if (!el) return;
   const ann = loadAnnotations();
@@ -19836,14 +19850,26 @@ function runTwoInputCheck() {
     .filter(e => e.actualWinner && !e.isStandaloneBet && e.date)
     .sort((a, b) => (a.date < b.date ? -1 : 1));
   const rows = [];
+  // Each team's record from earlier days only, kept as the games go by in date
+  // order. Same numbers teamWrAt gives; scanning the whole store again for every
+  // game froze the page for minutes once a store reached ~12,000 games.
+  const rec = new Map();
+  const wrOf = t => { const r = rec.get(String(t || "").toUpperCase()); return r && r[1] >= 5 ? (r[0] + 5 * 0.5) / (r[1] + 5) : null; };
+  const addRec = g => {
+    const b = String(g.blueTeam || "").toUpperCase(), r = String(g.redTeam || "").toUpperCase();
+    if (b) { const x = rec.get(b) || [0, 0]; x[1]++; if (g.actualWinner === "blue") x[0]++; rec.set(b, x); }
+    if (r && r !== b) { const x = rec.get(r) || [0, 0]; x[1]++; if (g.actualWinner === "red") x[0]++; rec.set(r, x); }
+  };
+  let folded = 0;
   for (const e of games) {
+    while (folded < games.length && (games[folded].date || "") < (e.date || "")) addRec(games[folded++]);
     const k = gameKey(e);
     const a = ann[k] || {};
     const pref = e.draftPref != null ? e.draftPref : (a.draftPref != null ? a.draftPref : null);
     const skillRaw = e.skillAdv || a.skillAdv || null;
     const draft = pref != null && Math.abs(pref) >= 2 ? (pref < 0 ? 1 : -1) : 0;
     const skill = skillRaw === "blue" ? 1 : skillRaw === "red" ? -1 : 0;
-    const wrB = teamWrAt(games, e.blueTeam, e.date || ""), wrR = teamWrAt(games, e.redTeam, e.date || "");
+    const wrB = wrOf(e.blueTeam), wrR = wrOf(e.redTeam);
     const wr = (wrB != null && wrR != null) ? (wrB - wrR) * 2 : 0;
     if (!draft && !skill && !wr) continue;
     rows.push({ x: [1, skill, draft, wr], y: e.actualWinner === "blue" ? 1 : 0, skill, draft, wr,
@@ -19857,9 +19883,18 @@ function runTwoInputCheck() {
   }
   let n = 0, hit = 0, blueHit = 0, sHit = 0, sN = 0, dHit = 0, dN = 0, ll = 0;
   const audit = [];
+  // Walk-forward, refit every block of games on everything before the block
+  // (warm-started from the last fit). Still only earlier games behind every
+  // prediction; the page gets a breath between blocks instead of freezing.
+  const BLOCK = 100;
+  let w = null, fitAt = -1, X = rows.map(r => r.x), Y = rows.map(r => r.y);
   for (let i = START; i < rows.length; i++) {
-    const past = rows.slice(0, i);
-    const w = fitLogistic(past.map(r => r.x), past.map(r => r.y), 400);
+    if (w === null || i - fitAt >= BLOCK) {
+      w = fitLogistic(X.slice(0, i), Y.slice(0, i), w ? 120 : 400, w);
+      fitAt = i;
+      await new Promise(r => setTimeout(r, 0));
+    }
+    const past = { length: fitAt };
     const p = logisticP(w, rows[i].x);
     const won = rows[i].y === 1;
     audit.push({ ...rows[i], p, pick: p >= 0.5 ? "blue" : "red", trainedOn: past.length });
@@ -19928,10 +19963,10 @@ async function runDraftEmulatorReport() {
   for (let i = 30; i < ordered.length; i++) {
     const g = ordered[i];
     const { pref } = userRatingFor(g, ann);
-    if (pref == null) continue;
+    if (pref == null) { await breathe(); continue; }
     const f = draftFeatures(g, champStats(trainingWindow(ordered, i)));
     if (f) rows.push({ i, date: g.date, x: [1, ...f], y: pref });
-    if (rows.length % 25 === 0) await new Promise(r => setTimeout(r, 0));
+    await breathe();
   }
 
   const emuPrev = loadDraftEmulator() || {};
@@ -25267,10 +25302,11 @@ async function runFactorAblation() {
         blueTeam: resolveTeam(e.blueTeam), redTeam: resolveTeam(e.redTeam)
       }));
       const r = scoreGame(inputsFromEntry(g), training, weights);
+      await breathe();
       if (!r) continue;
       n++;
       if ((r.logOdds >= 0 ? "blue" : "red") === g.actualWinner) hit++;
-      if (n % 40 === 0) { statusEl.textContent = `${label}\u2026 ${n}`; await new Promise(r2 => setTimeout(r2, 0)); }
+      if (n % 40 === 0) statusEl.textContent = `${label}\u2026 ${n}`;
     }
     return n ? { acc: hit / n * 100, n } : null;
   }
@@ -25642,23 +25678,21 @@ async function runFullModelBacktest() {
       const rec = { confidence: Math.max(pct, 100 - pct),
                     correct: (pct >= 50 ? "blue" : "red") === g.actualWinner };
       withSubj.push(rec);
-      if (hasSubj) subjOnlyGames.push({ g, training, inp, rec });
+      // Same game, subjective inputs stripped — isolates what the ratings add.
+      // Scored here, while its training window is in hand: keeping every
+      // game's 800-game window for a second pass held millions of copies and
+      // ran a big store out of memory.
+      if (hasSubj) {
+        subjOnlyGames.push({ rec });
+        const r = scoreGame({ ...inp, draftPref: null, skillAdv: null, execDemand: null }, training, weights);
+        if (r) {
+          const p2 = Math.round(sigmoid(r.logOdds) * 100);
+          noSubj.push({ confidence: Math.max(p2, 100 - p2), correct: (p2 >= 50 ? "blue" : "red") === g.actualWinner });
+        }
+      }
     }
-    if (i % 30 === 0) {
-      statusEl.textContent = `Scoring… ${i}/${ordered.length}`;
-      await new Promise(r => setTimeout(r, 0));
-    }
-  }
-
-  // Same games, subjective inputs stripped — isolates what the ratings add.
-  for (const s of subjOnlyGames) {
-    const stripped = { ...s.inp, draftPref: null, skillAdv: null, execDemand: null };
-    const r = scoreGame(stripped, s.training, weights);
-    if (r) {
-      const pct = Math.round(sigmoid(r.logOdds) * 100);
-      noSubj.push({ confidence: Math.max(pct, 100 - pct),
-                    correct: (pct >= 50 ? "blue" : "red") === s.g.actualWinner });
-    }
+    if (i % 30 === 0) statusEl.textContent = `Scoring… ${i}/${ordered.length}`;
+    await breathe();
   }
 
   const A = calibrationStats(withSubj);
@@ -28878,6 +28912,23 @@ let _syncState = "off", _syncMsg = "Not connected";
 
 // Nothing about sync is allowed to fail quietly any more — every state
 // change is written to the header pill as well as the settings panel.
+// Whether this device holds exactly the server's imported games, as of the
+// last sync. Shown on Match history and in the sync status.
+const SERVER_MATCH_KEY = "draftlogger_server_match_v1";
+let _srvMatch = (() => { try { return JSON.parse(localStorage.getItem(SERVER_MATCH_KEY) || "null"); } catch (e) { return null; } })();
+function saveServerMatch(local, server) {
+  _srvMatch = { local, server, ok: local === server, at: Date.now() };
+  try { localStorage.setItem(SERVER_MATCH_KEY, JSON.stringify(_srvMatch)); } catch (e) {}
+}
+function serverMatchText() {
+  const m = _srvMatch; if (!m || !syncConfigured()) return "";
+  return m.ok ? `${m.server.toLocaleString()} games, same as the server`
+              : `this device has ${m.local.toLocaleString()} of the server's ${m.server.toLocaleString()} games`;
+}
+function serverMatchHtml() {
+  const m = _srvMatch; if (!m || !syncConfigured() || isTestCopy()) return "";
+  return `<div style="font-size:11px;margin:-4px 0 8px;color:${m.ok ? "var(--muted)" : "var(--yellow)"};">${m.ok ? "\u2713" : "\u26A0"} ${serverMatchText()}${m.ok ? "" : " \u2014 the next sync fills it in"} \u00B7 checked ${new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</div>`;
+}
 function setSyncStatus(state, msg) {
   _syncState = state; _syncMsg = msg;
   const color = SYNC_COLORS[state] || "var(--muted)";
@@ -29016,7 +29067,7 @@ function syncBlank(raw) {
 }
 // Rankings and draft-review ratings are kept per game, so two copies merge
 // game by game instead of one replacing the other.
-const SYNC_MERGE_BY_GAME = new Set(["reviews", "annotations"]);
+const SYNC_MERGE_BY_GAME = new Set(["reviews", "annotations", "closeness", "firstSelection", "firstSelChoice", "gamePickTypes"]);
 
 function collectChangedSettings(full) {
   // Record which build this device is running so the change-detection hash
@@ -29595,6 +29646,35 @@ async function syncScope(scope, opts) {
     const heal = !pulledFirst && since > 0 && (opts.full || localStorage.getItem(BULK_HEAL_KEY) !== "b225");
     resp = await pullPaged(heal ? 0 : from, heal ? true : (pulledFirst ? false : since === 0), "bulk download");
     if (heal) localStorage.setItem(BULK_HEAL_KEY, "b225");
+    // The server is the master copy. Every reply carries the server's count of
+    // imported games; a device holding a different number is out of step,
+    // whatever its sync number says. (A desktop left open for days only ever
+    // asked for changes, so games it was missing never came back.) It takes
+    // the server's whole set straight away, sends up anything it holds that
+    // the server has never had, and records whether it now matches.
+    if (!isTestCopy() && resp && resp.total != null) {
+      const before = loadBulkEntries().length;
+      if (before !== resp.total) {
+        setSyncStatus("busy", `This device has ${before.toLocaleString()} of the server's ${Number(resp.total).toLocaleString()} games \u2014 getting the rest\u2026`);
+        const seen = new Set(); let cursor = "", last = null;
+        for (let page = 1; page <= 500; page++) {
+          const r = await syncPost("bulk", { since: 0, records: [], tombstones: {}, full: true, paged: true, cursor }, `server check page ${page}`);
+          for (const x of r.records || []) if (x && x.id) seen.add(x.id);
+          take(r); last = r;
+          if (!r.more || !r.cursor) break;
+          cursor = r.cursor;
+        }
+        const tombs = loadBulkTombstones();
+        const mine = loadBulkEntries().filter(e => e && e.id && !seen.has(e.id) && !(tombs[e.id] && (e.updatedAt || 0) <= tombs[e.id]));
+        for (let b = 0; b < mine.length; b += SYNC_BATCH_RECORDS)
+          take(await syncPost("bulk", { since: 9e15, full: false, records: mine.slice(b, b + SYNC_BATCH_RECORDS), tombstones: {} }, `server fill ${b / SYNC_BATCH_RECORDS + 1}`));
+        const fin = await syncPost("bulk", { since: (last && last.seq) || 0, records: [], tombstones: {}, full: false, paged: true, cursor: "" }, "server check");
+        take(fin);
+        resp = fin;
+        changed = true;
+      }
+      saveServerMatch(loadBulkEntries().length, Number(resp.total));
+    }
   } else {
     resp = await syncPost(scope, pull, `${scope} download`);
     take(resp);
@@ -29813,7 +29893,7 @@ async function syncNow(opts = {}) {
     // Only advance the watermark once the server has taken the push.
     localStorage.setItem(SYNC_WM_KEY, String(started - 5000));
     localStorage.setItem(SYNC_LAST_KEY, new Date().toLocaleString());
-    setSyncStatus("ok", isTestCopy() ? "Test copy · read-only" : "Synced");
+    setSyncStatus("ok", isTestCopy() ? "Test copy · read-only" : (serverMatchText() ? "Synced \u00B7 " + serverMatchText() : "Synced"));
     try { checkBuildVersion(); } catch(e) {}
     updateSyncConnectedUI();
     if (changed) refreshAfterSync();
