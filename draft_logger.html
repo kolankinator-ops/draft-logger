@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.14-b290";
+const BUILD_VERSION = "2026.12.14-b291";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -28912,6 +28912,76 @@ let _syncState = "off", _syncMsg = "Not connected";
 
 // Nothing about sync is allowed to fail quietly any more — every state
 // change is written to the header pill as well as the settings panel.
+// ── Every device is a backup ─────────────────────────────────────────────────
+// A removal of hundreds of games arriving from the server is held, not copied.
+const BULK_HELD_KEY = "draftlogger_bulk_held_v1";
+let _bulkHeld = (() => { try { return JSON.parse(localStorage.getItem(BULK_HELD_KEY) || "null"); } catch (e) { return null; } })();
+function bulkHeldActive() { return !!(_bulkHeld && _bulkHeld.n); }
+// Puts every game this device holds that the server lacks back on the server,
+// overriding the removal (each one is re-stamped as edited now).
+async function restoreHeldGames() {
+  const el = document.getElementById("held-status"); if (el) el.textContent = "Putting them back\u2026";
+  try {
+    const ids = new Set(); let cursor = "";
+    for (let page = 1; page <= 500; page++) {
+      const r = await syncPost("bulk", { since: 0, records: [], tombstones: {}, full: true, paged: true, cursor }, `restore check ${page}`);
+      for (const x of r.records || []) if (x && x.id) ids.add(x.id);
+      if (!r.more || !r.cursor) break; cursor = r.cursor;
+    }
+    const now = Date.now();
+    const back = loadBulkEntries().filter(e => e && e.id && !ids.has(e.id)).map(e => ({ ...e, updatedAt: now }));
+    const tombs = loadBulkTombstones(); for (const e of back) delete tombs[e.id]; saveBulkTombstones(tombs);
+    await saveBulkToDB(loadBulkEntries().map(e => back.find(b => b.id === e.id) || e));
+    for (let b = 0; b < back.length; b += SYNC_BATCH_RECORDS)
+      await syncPost("bulk", { since: 9e15, full: false, records: back.slice(b, b + SYNC_BATCH_RECORDS), tombstones: {} }, `restore ${b / SYNC_BATCH_RECORDS + 1}`);
+    _bulkHeld = null; localStorage.removeItem(BULK_HELD_KEY);
+    await syncNow({ bulk: true });
+    if (el) el.textContent = `${back.length.toLocaleString()} games put back on the server.`;
+  } catch (e) { if (el) el.textContent = "Couldn't reach the server: " + (e.message || e) + ". Nothing was changed."; }
+  try { renderSyncQueue(); renderMatchHistory(); } catch (e) {}
+}
+// The removal was meant: apply it here too.
+let _acceptRemovalOnce = false, _stateRefillDone = false;
+function acceptHeldRemoval() {
+  _bulkHeld = null; localStorage.removeItem(BULK_HELD_KEY); localStorage.setItem(SYNC_SEQ_BULK, "0");
+  _acceptRemovalOnce = true;
+  syncNow({ full: true, bulk: true }).finally(() => { _acceptRemovalOnce = false; try { renderSyncQueue(); renderMatchHistory(); } catch (e) {} });
+}
+
+// A copy of the whole store kept on each device, apart from the synced copy and
+// never touched by syncing: written once a week, only when the device matches
+// the server, two kept. If something ever went wrong on the server and reached
+// the devices, this is still here.
+const DEVICE_BACKUP_KEY = "draftlogger_device_backup_v1";
+function deviceBackupInfo() { try { return JSON.parse(localStorage.getItem(DEVICE_BACKUP_KEY) || "null"); } catch (e) { return null; } }
+function _backupDb() {
+  return new Promise((res, rej) => { const q = indexedDB.open("DraftLoggerDeviceBackup", 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("snaps"); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+}
+async function writeDeviceBackup(force) {
+  if (isTestCopy()) return;
+  const info = deviceBackupInfo();
+  if (!force && info && Date.now() - info.at < 7 * 864e5) return;
+  const keys = syncSettingsKeys(), settings = {};
+  for (const [name, k] of Object.entries(keys)) { const v = localStorage.getItem(k); if (v != null) settings[name] = v; }
+  const snap = { at: Date.now(), build: BUILD_VERSION, imported: loadBulkEntries(), logged: loadEntries(), settings };
+  const slot = info && info.slot === "a" ? "b" : "a";
+  const db = await _backupDb();
+  await new Promise((res, rej) => { const tx = db.transaction("snaps", "readwrite"); tx.objectStore("snaps").put(snap, slot); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  db.close();
+  localStorage.setItem(DEVICE_BACKUP_KEY, JSON.stringify({ slot, at: snap.at, imported: snap.imported.length, logged: snap.logged.length,
+    ranked: Object.keys(JSON.parse(localStorage.getItem(REVIEWS_KEY) || "{}")).length }));
+}
+function deviceBackupHtml() {
+  const b = deviceBackupInfo();
+  const held = bulkHeldActive() ? `<div style="border:1px solid var(--yellow);border-radius:8px;padding:9px 11px;margin-bottom:8px;font-size:12px;line-height:1.6;">
+      \u26A0 The server asked this device to remove <b>${_bulkHeld.n.toLocaleString()}</b> games at once (${new Date(_bulkHeld.at).toLocaleString()}). They're kept here.
+      <div style="display:flex;gap:6px;margin-top:6px;"><button class="btn btn-primary" style="flex:1;font-size:12px;padding:6px;" onclick="restoreHeldGames()">Put them back on the server</button>
+      <button class="btn btn-ghost" style="flex:1;font-size:12px;padding:6px;" onclick="acceptHeldRemoval()">They were meant to go</button></div>
+      <div id="held-status" style="font-size:11px;color:var(--muted);margin-top:4px;"></div></div>` : "";
+  return held + `<div style="font-size:11px;color:var(--muted);line-height:1.6;margin-top:6px;">This device's own backup: ${b ? `${b.imported.toLocaleString()} games, ${b.logged.toLocaleString()} logged, ${b.ranked.toLocaleString()} ranked \u00B7 ${new Date(b.at).toLocaleDateString()}` : "made after its first full match with the server"} \u00B7 refreshed weekly, kept apart from syncing.</div>`;
+}
+
 // Whether this device holds exactly the server's imported games, as of the
 // last sync. Shown on Match history and in the sync status.
 const SERVER_MATCH_KEY = "draftlogger_server_match_v1";
@@ -28926,6 +28996,7 @@ function serverMatchText() {
               : `this device has ${m.local.toLocaleString()} of the server's ${m.server.toLocaleString()} games`;
 }
 function serverMatchHtml() {
+  if (bulkHeldActive() && syncConfigured() && !isTestCopy()) return `<div style="font-size:11px;margin:-4px 0 8px;color:var(--yellow);">\u26A0 The server asked to remove ${_bulkHeld.n.toLocaleString()} games; they're kept on this device. Settings \u2192 Sync to put them back.</div>`;
   const m = _srvMatch; if (!m || !syncConfigured() || isTestCopy()) return "";
   return `<div style="font-size:11px;margin:-4px 0 8px;color:${m.ok ? "var(--muted)" : "var(--yellow)"};">${m.ok ? "\u2713" : "\u26A0"} ${serverMatchText()}${m.ok ? "" : " \u2014 the next sync fills it in"} \u00B7 checked ${new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</div>`;
 }
@@ -29535,6 +29606,19 @@ function mergeRemoteRecords(scope, incoming, remoteTombs) {
   }
   if (repush) setTimeout(() => { try { scope === "bulk" ? requestBulkSync() : requestSync(); } catch (e) {} }, 1500);
 
+  // Every device is a backup of the server. A sweeping removal coming from the
+  // server (a damaged store, a bad clean-up on another device) is not copied
+  // here: the games are kept, and the app says so and offers to put them back.
+  if (scope === "bulk" && remoteTombs && !isTestCopy() && !_acceptRemovalOnce) {
+    let doomed = 0;
+    for (const [id, ts] of Object.entries(remoteTombs)) { const r = byId.get(id); if (r && (r.updatedAt || 0) <= (Number(ts) || 0)) doomed++; }
+    if (doomed > Math.max(200, byId.size * 0.05)) {
+      _bulkHeld = { n: doomed, at: Date.now() };
+      try { localStorage.setItem(BULK_HELD_KEY, JSON.stringify(_bulkHeld)); } catch (e) {}
+      try { logAppError("sync", `server asked to remove ${doomed} games; kept them on this device`, "mergeRemoteRecords"); } catch (e) {}
+      remoteTombs = null;
+    }
+  }
   // Union the tombstone sets, then apply. A delete only beats a record that
   // has not been edited since the delete happened.
   const localTombs = scope === "bulk" ? loadBulkTombstones() : loadTombstones();
@@ -29654,7 +29738,7 @@ async function syncScope(scope, opts) {
     // the server has never had, and records whether it now matches.
     if (!isTestCopy() && resp && resp.total != null) {
       const before = loadBulkEntries().length;
-      if (before !== resp.total) {
+      if (before !== resp.total && !bulkHeldActive()) {
         setSyncStatus("busy", `This device has ${before.toLocaleString()} of the server's ${Number(resp.total).toLocaleString()} games \u2014 getting the rest\u2026`);
         const seen = new Set(); let cursor = "", last = null;
         for (let page = 1; page <= 500; page++) {
@@ -29674,10 +29758,18 @@ async function syncScope(scope, opts) {
         changed = true;
       }
       saveServerMatch(loadBulkEntries().length, Number(resp.total));
+      if (_srvMatch && _srvMatch.ok) setTimeout(() => { writeDeviceBackup().catch(() => {}); }, 4000);
     }
   } else {
     resp = await syncPost(scope, pull, `${scope} download`);
     take(resp);
+    // Same check for logged games: a server holding fewer than this device
+    // (a damaged or reset store) gets this device's whole copy and settings
+    // straight away instead of at the next daily full sync.
+    if (!isTestCopy() && !opts.full && resp && resp.total != null && loadEntries().length > resp.total && !_stateRefillDone) {
+      _stateRefillDone = true;
+      setTimeout(() => { try { syncNow({ full: true }); } catch (e) {} }, 1000);
+    }
   }
   if (scope === "state" && applyIncomingSettings(resp.settings, resp.settingsMeta)) changed = true;
 
@@ -29797,7 +29889,7 @@ function renderSyncQueue() {
     Your sync Worker is version ${sv}. Paste the latest <code>sync-worker.js</code> over it and Deploy: version 4
     stores imported games in monthly chunks, which the old one-big-record layout has outgrown.</div>` : "";
   if (n === 0 && !off) {
-    el.innerHTML = `<div style="font-size:11px;color:var(--green);">✓ Everything is saved to the server. Last sync ${last}.</div>` + workerNote;
+    el.innerHTML = `<div style="font-size:11px;color:var(--green);">✓ Everything is saved to the server. Last sync ${last}.</div>` + workerNote + deviceBackupHtml();
     return;
   }
   const tone = off ? "var(--yellow)" : (n ? "var(--blue)" : "var(--muted)");
@@ -29809,7 +29901,7 @@ function renderSyncQueue() {
       ${n ? "Your work is written to this device the moment you make it. Your own logs and ratings upload within seconds; changes to imported games (captured stats, repairs) go up together every ten minutes. Nothing is lost if the app closes first." : ""}
       Last successful sync: ${last}.</div>
     ${n && !off ? `<button class="btn btn-primary" style="width:100%;margin-top:8px;font-size:12px;padding:6px;" onclick="syncNow({bulk:true}).then(renderSyncQueue)">Upload now</button>` : ""}
-  </div>` + noteAfter;
+  </div>` + noteAfter + deviceBackupHtml();
 }
 
 // Keep the header pill honest about why a sync isn't happening, and push the
