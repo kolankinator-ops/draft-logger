@@ -2785,7 +2785,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.13-b285";
+const BUILD_VERSION = "2026.12.13-b287";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -3154,6 +3154,12 @@ function seasonOf(e) {
   if (!_seasonBounds) loadAllGameData();
   const B = _seasonBounds || { worldsEnd: {}, officialStart: {} };
   const we = B.worldsEnd[y], os = B.officialStart[y];
+  // International events (First Stand, MSI, EWC, Worlds) are always their own
+  // year's season, never preseason. First Stand comes before some leagues'
+  // first regular game, and when those leagues' January games weren't stored
+  // under their league names it was being filed as preseason: out of the
+  // stats, and missing from the date menu's "Since First Stand".
+  if (isInternationalGame(e) || mhEventOf(e)) return { season: y, pre: false };
   if (we && d > we) return { season: y + 1, pre: true };
   // Before the year's first league game is preseason only when the previous
   // Worlds final is in the data too: otherwise the data simply starts mid-season
@@ -9086,6 +9092,24 @@ function mhGames() {
 // season shown (the newest season under All seasons), or a day you pick.
 const MH_VIEW_KEY = "draftlogger_mh_view_v1";
 const MH_EVENTS = ["First Stand", "MSI", "Esports World Cup", "Worlds"];
+// The international event a game belongs to, however its league is spelled.
+function mhEventOf(e) {
+  const lg = resolveLeague(e.league || "") || "";
+  if (MH_EVENTS.includes(lg)) return lg;
+  const raw = String(e.league || "") + " " + String(e.eventContext || "");
+  if (/first\s*stand|\bFST\b/i.test(raw)) return "First Stand";
+  if (/\bmsi\b|mid-season invitational/i.test(raw)) return "MSI";
+  if (/esports world cup|\bewc\b/i.test(raw)) return "Esports World Cup";
+  if (/worlds|world championship/i.test(raw)) return "Worlds";
+  return null;
+}
+// The newest year that has an international event in it (the one the date
+// menu's "Since First Stand / MSI / …" choices belong to under All seasons).
+function mhNewestEventYear() {
+  let y = 0;
+  for (const e of loadAllGameDataWithPreseason()) { if (e.isStandaloneBet || !mhEventOf(e)) continue; const yy = Number(String(e.date || "").slice(0, 4)); if (yy > y) y = yy; }
+  return y;
+}
 function mhNewestPlayedSeason() {
   let y = 0;
   for (const e of loadAllGameDataWithPreseason()) { const so = seasonOf(e); if (so.season && !so.pre && so.season > y) y = so.season; }
@@ -9099,9 +9123,11 @@ function mhEventStarts(year) {
   const first = {};
   for (const e of loadAllGameDataWithPreseason()) {
     if (e.isStandaloneBet) continue;
-    const lg = resolveLeague(e.league || ""); if (!MH_EVENTS.includes(lg)) continue;
-    const so = seasonOf(e); if (so.season !== year || so.pre) continue;
-    const d = localDayKey(e.date); if (d && (!first[lg] || d < first[lg])) first[lg] = d;
+    const lg = mhEventOf(e); if (!lg) continue;
+    // By calendar year: international events never straddle a new year, and
+    // this way the season bounds (preseason after the Worlds final) can't hide them.
+    const d = localDayKey(e.date); if (!d || Number(d.slice(0, 4)) !== Number(year)) continue;
+    if (!first[lg] || d < first[lg]) first[lg] = d;
   }
   const list = MH_EVENTS.filter(lg => first[lg]).map(lg => [lg, first[lg]]).sort((a, b) => a[1] < b[1] ? -1 : 1);
   _mhEvCache = { key, list };
@@ -9112,7 +9138,7 @@ function mhRangeCutoff(seasonPick) {
   if (!_mhViewRestored) { _mhViewRestored = true; try { localStorage.removeItem(MH_VIEW_KEY); } catch (e) {} }
   if (!rsel) return "";
   let year = seasonPick;
-  if (!year) year = mhNewestPlayedSeason();
+  if (!year) year = mhNewestEventYear() || mhNewestPlayedSeason();
   // Until the stored games have loaded, only your own logged games are in, so
   // every event is offered (dates fill in once loading is done) rather than
   // dropping the ones that aren't visible yet.
