@@ -2864,7 +2864,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.16-b314";
+const BUILD_VERSION = "2026.12.16-b315";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -9191,13 +9191,15 @@ function mhGames() {
     // you can set the result, instead of quietly disappearing.
     if (e.isStandaloneBet) continue;
     if (seasonPick && seasonOf(e).season !== seasonPick) continue;
+    // Summer playoffs is its own list of regions: your scope and hidden
+    // leagues (Schedule's league filter) don't trim it.
     if (lg) { if (resolveLeague(e.league || "") !== lg) continue; }
-    else if (!leagueInScope(e.league, e)) continue;
+    else if (!_mhOnly && !leagueInScope(e.league, e)) continue;
     if (!matchesPatchFilter(e)) continue;
     const day = localDayKey(e.date);
     if (!day || (cutoff && day < cutoff)) continue;
     if (_mhOnly && !_mhOnly.has(e.id)) continue;
-    if (!lg && !isLeagueVisible(e.league || "")) continue;
+    if (!lg && !_mhOnly && !isLeagueVisible(e.league || "")) continue;
     const bc = (e.champions?.blue || []).map(normChamp).filter(Boolean);
     const rc = (e.champions?.red  || []).map(normChamp).filter(Boolean);
     // No draft: shown only when it fills a gap in a series that's otherwise
