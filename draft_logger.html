@@ -2864,7 +2864,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.16-b315";
+const BUILD_VERSION = "2026.12.16-b316";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -9337,14 +9337,18 @@ function mhEventStarts(year) {
   return list;
 }
 // ── Summer playoffs ──────────────────────────────────────────────────────────
-// Each major region's last playoffs before Worlds: its playoff games (by the
-// event name, group stages left out) in the 50 days up to its last one before
-// Worlds starts. Pick a league in the menu beside it for one region.
+// Each major region's last playoffs before Worlds: its Playoffs and Finals
+// stages (quarter- and semifinals count; play-ins, knockouts, Swiss and groups
+// don't) in the 50 days up to its last one before Worlds starts. The LPL also
+// keeps its last-chance qualifier (Regional Finals). Pick a league in the menu
+// beside it for one region.
 const SUMMER_MAJORS = new Set(["LCK", "LPL", "LEC", "LCS", "LTA", "LTA North", "LTA South", "LCP", "CBLOL"]);
 let _spCache = null, _mhOnly = null;
-function summerPlayoffGame(e) {
+function summerPlayoffGame(e, league) {
   const ctx = String(e.eventContext || "") + " " + String(e.blockName || "");
-  return /playoff/i.test(ctx) || (isPlayoffGame(e) && !/\bgroups?\b|swiss|\bweek\b|round robin/i.test(ctx));
+  if (/play-?ins?\b|knockouts?|swiss|\bgroups?\b|\bweek\b|round robin/i.test(ctx)) return false;
+  if (/regional|qualif/i.test(ctx)) return league === "LPL";
+  return /\bplayoffs?\b|\b(grand |quarter|semi)?finals?\b/i.test(ctx);
 }
 function summerPlayoffs(year) {
   loadAllGameData();
@@ -9355,7 +9359,7 @@ function summerPlayoffs(year) {
   for (const e of loadAllGameData()) {
     if (e.isStandaloneBet || isInternationalGame(e)) continue;
     const d = localDayKey(e.date); if (!d || d.slice(0, 4) !== String(year) || d >= worlds) continue;
-    const L = resolveLeague(e.league || ""); if (!SUMMER_MAJORS.has(L) || !summerPlayoffGame(e)) continue;
+    const L = resolveLeague(e.league || ""); if (!SUMMER_MAJORS.has(L) || !summerPlayoffGame(e, L)) continue;
     if (!by.has(L)) by.set(L, []);
     by.get(L).push({ id: e.id, d });
   }
