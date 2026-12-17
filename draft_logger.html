@@ -1225,6 +1225,7 @@ details.mp-old>summary span{font-size:11px}
     </div>
   </div>
 
+  <div class="card" id="ld-card" style="margin-bottom:14px;"></div>
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div class="card-title" style="margin-bottom:0;">Draft picks</div>
@@ -2864,7 +2865,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.16-b316";
+const BUILD_VERSION = "2026.12.17-b319";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -4127,11 +4128,14 @@ function buildContextLabel(leagueName, blockName, startTime) {
 }
 
 let currentLiveGameIdx = null;
+let currentGameId = null;   // the Riot id of the live game the form was opened from
 
 async function loadLiveGame(i) {
   currentLiveGameIdx = i;
   const g = liveGameData[i];
   if (!g) return;
+  if (String(currentGameId || "") !== String(g.gameId || "")) ldReset();
+  currentGameId = g.gameId || null;
   document.getElementById("blue-team").value     = g.blueTeam;
   document.getElementById("red-team").value      = g.redTeam;
   document.getElementById("league").value        = g.league;
@@ -4173,8 +4177,10 @@ async function loadLiveGame(i) {
   }
 
   renderPickInputs(picks.blue, picks.red);
+  if (_ld.f && (picks.blue || []).length === 5) ldFromFeed(picks.blue, picks.red);   // drafted already: the feed checks your taps
   fillOddsFromPlan(g.blueTeam, g.redTeam, g.gameNumber);
   runPredictionModel();
+  try { ldRender(); } catch (e) {}
 }
 
 function showSideConfirm() {
@@ -4260,6 +4266,233 @@ async function getChampList() {
 function initPickInputs() {
   renderPickInputs([], []);
 }
+
+// ── Tap the draft (Log Game) ─────────────────────────────────────────────────
+// The draft as it happens, bans and picks in order, so the model can read it and
+// you can log and bet before the game starts instead of waiting for Riot's feed.
+// Each pick goes to the role its team's players play it in (their last 400
+// days); the fives come from the lineup the predictions use (your rosters until
+// a team plays), and any sub can be typed in. Once the game starts, Riot's feed
+// checks it: every champion goes to its real role, the real five go in, and a
+// tap it can tell was wrong (one champion off on a side) is fixed, here or on
+// the saved game. The order is saved with the game, for the model's marks.
+let _ld = { f: null, seq: [], q: "", conf: null, open: false };
+function ldReset() { _ld = { f: null, seq: [], q: "", conf: null, open: false }; }
+let _ldStats = null;
+function ldStats() {
+  loadAllGameData();
+  if (_ldStats && _ldStats.k === _allGamesKey) return _ldStats;
+  const cut = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
+  const pc = new Map(), cr = new Map(), pres = new Map();
+  for (const e of loadAllGameData()) {
+    if (e.isStandaloneBet || String(e.date || "") < cut) continue;
+    for (const sd of ["blue", "red"]) {
+      const C = e.champions?.[sd] || [], P = e.players?.[sd] || [];
+      for (let i = 0; i < 5; i++) {
+        const c = normChamp(C[i]); if (!c) continue;
+        const r = cr.get(c) || [0, 0, 0, 0, 0]; r[i]++; cr.set(c, r);
+        pres.set(c, (pres.get(c) || 0) + 1);
+        const id = rosterPid(P[i] || ""); if (!id) continue;
+        let m = pc.get(id); if (!m) pc.set(id, m = new Map());
+        m.set(c, (m.get(c) || 0) + 1);
+      }
+    }
+  }
+  return (_ldStats = { k: _allGamesKey, pc, cr, pres });
+}
+const ldTeam = sd => ((document.getElementById(sd + "-team") || {}).value || "").trim();
+function ldSideOf(i) { const F = _ld.f, S = F === "blue" ? "red" : "blue"; return DRAFT_SEQ[i][0] === "F" ? F : S; }
+function ldSidePicks(sd) { return _ld.seq.map((c, i) => DRAFT_SEQ[i][1] === "pick" && ldSideOf(i) === sd ? c : null).filter(Boolean); }
+// The fives: whatever is in the form (the feed, or you), else the predictions' lineup.
+function ldFillPlayers() {
+  for (const sd of ["blue", "red"]) {
+    if ((pickedPlayers[sd] || []).some(Boolean)) continue;
+    const team = ldTeam(sd); if (!team) continue;
+    let five = null;
+    try { const R = window.labApi && labApi.ready() && labApi.roster(team); if (R && R.players && R.players.length === 5) five = R.players.map(h => labApi.playerName(h)); } catch (e) {}
+    if (!five) { try { const r = loadRosters(), base = rosterBaseline(), k = rosterFindTeam(r, base, team), T = k && rosterTeam(r, base, k); if (T && !T.out) five = ROSTER_ROLES.map(ro => rosterShowName((T.lineup[ro] || {}).n || "")); } catch (e) {} }
+    if (five) pickedPlayers[sd] = five.map(x => x || "");
+  }
+}
+// Picks to roles: the way that fits the five best (how often each plays the
+// champion, and how often it's played in that role at all).
+function ldAssign(sd, picks) {
+  const S = ldStats(), P = (pickedPlayers[sd] || []).map(n => rosterPid(n || ""));
+  const score = (c, r) => { const m = P[r] && S.pc.get(P[r]); return Math.log(1 + 4 * (m ? m.get(c) || 0 : 0)) + 0.6 * Math.log(1 + (S.cr.get(c) || [0, 0, 0, 0, 0])[r]); };
+  let best = [], bestS = -Infinity; const used = Array(5).fill(false), cur = [];
+  const go = k => {
+    if (k === picks.length) { const t = cur.reduce((a, r, i) => a + score(picks[i], r), 0); if (t > bestS + 1e-9) { bestS = t; best = cur.slice(); } return; }
+    for (let r = 0; r < 5; r++) if (!used[r]) { used[r] = true; cur.push(r); go(k + 1); cur.pop(); used[r] = false; }
+  };
+  go(0);
+  return best;
+}
+function ldPaintGrid() {
+  ["blue", "red"].forEach(sd => {
+    const el = document.getElementById(sd + "-picks"); if (!el) return;
+    el.innerHTML = ROLES.map((role, i) => renderPickRow(sd, i, role, pickedChamps[sd][i] || "", pickedPlayers[sd][i] || "")).join("");
+  });
+}
+function ldApply() {
+  if (!_ld.f) return;
+  ldFillPlayers();
+  for (const sd of ["blue", "red"]) {
+    const picks = ldSidePicks(sd), roles = ldAssign(sd, picks), C = ["", "", "", "", ""];
+    picks.forEach((c, i) => { if (roles[i] != null) C[roles[i]] = c; });
+    pickedChamps[sd] = C;
+  }
+  ldPaintGrid();
+  try { runPredictionModel(); } catch (e) {}
+}
+function ldFirst(sd) { if (_ld.f !== sd) { _ld.f = sd; _ld.seq = []; _ld.conf = null; } ldFillPlayers(); ldRender(); ldApply(); }
+function ldTap(k) { if (!_ld.f || _ld.seq.length >= DRAFT_SEQ.length) return; _ld.seq.push(k || null); _ld.q = ""; if (DRAFT_SEQ[_ld.seq.length - 1][1] === "pick") ldApply(); ldRender(); ldWatchFeed(); }
+function ldUndo() { if (!_ld.seq.length) return; const was = DRAFT_SEQ[_ld.seq.length - 1][1]; _ld.seq.pop(); if (was === "pick") ldApply(); ldRender(); }
+function ldClear() { ldReset(); ldRender(); }
+function ldSearch(v) { _ld.q = v; const g = document.getElementById("ld-grid"); if (g) g.innerHTML = ldGridHtml(); }
+function ldSetPlayer(sd, i, v) { pickedPlayers[sd][i] = String(v || "").trim(); ldApply(); }
+function ldAllChamps() { const S = ldStats(); return [...new Set([...Object.values(_champNameMap || {}), ...S.pres.keys()])]; }
+function ldGridHtml() {
+  if (!_ld.f || _ld.seq.length >= DRAFT_SEQ.length) return "";
+  const i = _ld.seq.length, [, kind] = DRAFT_SEQ[i], sd = ldSideOf(i), S = ldStats();
+  const taken = new Set(_ld.seq.filter(Boolean));
+  const q = String(_ld.q || "").toLowerCase().replace(/[^a-z]/g, "");
+  let list;
+  if (q) list = ldAllChamps().filter(k => !taken.has(k) && champDisplay(k).toLowerCase().replace(/[^a-z]/g, "").includes(q)).sort((a, b) => (S.pres.get(b) || 0) - (S.pres.get(a) || 0)).slice(0, 30);
+  else if (kind === "ban") list = doBanPool().filter(k => !taken.has(k)).slice(0, 24);
+  else {
+    // What this side's players play in the roles still open, then the meta.
+    const roles = ldAssign(sd, ldSidePicks(sd)), free = [0, 1, 2, 3, 4].filter(r => !roles.includes(r));
+    const P = (pickedPlayers[sd] || []).map(n => rosterPid(n || "")), sc = new Map();
+    for (const r of free) {
+      const m = P[r] && S.pc.get(P[r]);
+      if (m) for (const [c, n] of m) sc.set(c, (sc.get(c) || 0) + n * 3);
+      for (const [c, rr] of S.cr) if (rr[r]) sc.set(c, (sc.get(c) || 0) + rr[r] * 0.05);
+    }
+    list = [...sc].filter(([c]) => !taken.has(c)).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 24);
+  }
+  const col = sd === "blue" ? "var(--blue)" : "var(--red)";
+  return list.map(k => { const u = champIconUrl(k); return `<button class="do-tap" style="${kind === "pick" ? `border-color:${col};` : ""}" onclick="ldTap('${k}')" title="${drEsc(champDisplay(k))}">${u ? `<img src="${u}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ""}<span>${drEsc(champDisplay(k))}</span></button>`; }).join("") || `<span style="font-size:11px;color:var(--muted);">No champion matches.</span>`;
+}
+function ldRender() {
+  const el = document.getElementById("ld-card"); if (!el) return;
+  const bt = ldTeam("blue"), rt = ldTeam("red");
+  const head = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><div class="card-title" style="margin-bottom:0;flex:1;">Tap the draft</div>${_ld.seq.length ? `<button class="btn btn-ghost" style="font-size:10.5px;padding:2px 8px;" onclick="ldClear()">Clear</button>` : ""}</div>`;
+  if (!bt || !rt) { el.innerHTML = head + `<div style="font-size:11.5px;color:var(--muted);line-height:1.6;">Open a live game (or type the teams) and tap the bans and picks as they happen. The picks fill the draft below in their roles, so you can log the call and bet before the game starts; Riot's feed checks it all when the game does.</div>`; return; }
+  const esc = drEsc, col = sd => sd === "blue" ? "var(--blue)" : "var(--red)";
+  let h = head + `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Who picked first?</div>
+    <div class="mh-draft"><button class="b${_ld.f === "blue" ? " on" : ""}" onclick="ldFirst('blue')">${esc(bt)}</button><button class="r${_ld.f === "red" ? " on" : ""}" onclick="ldFirst('red')">${esc(rt)}</button></div>`;
+  if (_ld.f) {
+    const k = _ld.seq.length;
+    const cell = i => {
+      const kind = DRAFT_SEQ[i][1], sd = ldSideOf(i), v = _ld.seq[i];
+      if (i < k) return `<span class="${kind === "ban" ? "do-ban" : "do-pick"}" style="border-color:${col(sd)};${v ? "" : "opacity:.45;"}">${v ? esc(champDisplay(v)) : "skipped"}</span>`;
+      if (i === k) return `<span class="do-pick" style="border-color:${col(sd)};border-style:dashed;color:var(--muted);">${kind}\u2026</span>`;
+      return "";
+    };
+    const row = (label, a, b) => { const c = []; for (let i = a; i <= b; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
+    h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
+    if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="ldUndo()">Undo</button>`;
+    if (k < DRAFT_SEQ.length) {
+      const [, kind] = DRAFT_SEQ[k], sd = ldSideOf(k);
+      const nth = _ld.seq.slice(0, k).filter((x, i) => DRAFT_SEQ[i][1] === kind && ldSideOf(i) === sd).length + 1;
+      h += `<div style="font-size:11.5px;margin:6px 0 5px;">Next: <b style="color:${col(sd)};">${esc(sd === "blue" ? bt : rt)}</b> ${kind} ${nth}</div>
+        <div style="display:flex;gap:6px;margin-bottom:5px;"><input placeholder="Search a champion" value="${esc(_ld.q || "")}" oninput="ldSearch(this.value)" style="flex:1;font-size:12px;padding:5px 8px;">
+        ${kind === "ban" ? `<button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;" onclick="ldTap(null)">Skip</button>` : ""}</div>
+        <div class="do-grid" id="ld-grid">${ldGridHtml()}</div>`;
+    } else h += `<div style="font-size:11.5px;color:var(--green);margin-top:4px;">Draft done. Its pick order is saved with the game when you log it.</div>`;
+    // The fives, for subs.
+    h += `<details style="margin-top:8px;"${_ld.open ? " open" : ""} ontoggle="_ld.open = this.open"><summary style="font-size:11px;color:var(--muted);cursor:pointer;">Lineups (type a sub over a name)</summary>
+      ${["blue", "red"].map(sd => `<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:5px;">${ROLES.map((ro, i) => `<input value="${esc(pickedPlayers[sd][i] || "")}" placeholder="${ROLE_ABBR[ro]}" onchange="ldSetPlayer('${sd}', ${i}, this.value)" style="font-size:11px;padding:4px 5px;border-color:${col(sd)};" title="${esc(sd === "blue" ? bt : rt)} ${ROLE_ABBR[ro]}">`).join("")}</div>`).join("")}</details>`;
+    const c = _ld.conf;
+    if (c) h += `<div style="font-size:11px;margin-top:6px;color:${c.doubt ? "var(--yellow)" : "var(--green)"};">${c.doubt ? "Riot's feed has a different draft than your taps on " + esc(c.doubt) + "; its champions and roles are in, but check the pick order." : "Checked against Riot's feed" + (c.fixed.length ? ": fixed " + c.fixed.map(esc).join(", ") : ": all right") + "."}</div>`;
+    else if (currentGameId && _ld.seq.length) h += `<div style="font-size:11px;color:var(--muted);margin-top:6px;">Riot's feed checks this once the game starts.</div>`;
+  }
+  el.innerHTML = h;
+}
+// Riot's feed against your taps: each side's picks against its five. One off
+// on a side is a mis-tap (fixed); more and the order is left for you to check.
+function ldFixOrder(lists, feedC) {
+  const fixed = [], doubt = [];
+  for (const sd of ["blue", "red"]) {
+    const L = lists[sd], have = new Set(feedC[sd]);
+    const extra = L.map((c, i) => [c, i]).filter(([c]) => c && !have.has(c)), missing = feedC[sd].filter(c => c && !L.includes(c));
+    if (!extra.length) continue;
+    if (extra.length === 1 && missing.length === 1) { L[extra[0][1]] = missing[0]; fixed.push(`${champDisplay(extra[0][0])} \u2192 ${champDisplay(missing[0])}`); }
+    else doubt.push(sd);
+  }
+  return { fixed, doubt };
+}
+function ldFeedFives(bp, rp) {
+  const sort = arr => [...arr].sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role));
+  const b = sort(bp), r = sort(rp);
+  return { b, r, champs: { blue: b.map(p => normChamp(p.championId)), red: r.map(p => normChamp(p.championId)) }, players: { blue: b.map(p => p.summonerName || ""), red: r.map(p => p.summonerName || "") } };
+}
+function ldFromFeed(bp, rp) {
+  if (!_ld.f || (bp || []).length !== 5 || (rp || []).length !== 5) return;
+  const F = ldFeedFives(bp, rp);
+  const lists = { blue: [], red: [] }, idx = { blue: [], red: [] };
+  _ld.seq.forEach((c, i) => { if (DRAFT_SEQ[i][1] === "pick") { const sd = ldSideOf(i); lists[sd].push(c); idx[sd].push(i); } });
+  const res = ldFixOrder(lists, F.champs);
+  for (const sd of ["blue", "red"]) lists[sd].forEach((c, j) => { _ld.seq[idx[sd][j]] = c; });
+  renderPickInputs(F.b, F.r);
+  _ld.conf = { at: Date.now(), fixed: res.fixed, doubt: res.doubt.map(sd => ldTeam(sd)).join(" and ") };
+  try { runPredictionModel(); } catch (e) {}
+}
+// While a tapped draft waits for the game to start, the feed is asked every 30s.
+let _ldTimer = null;
+function ldWatchFeed() {
+  if (_ldTimer || !currentGameId) return;
+  _ldTimer = setInterval(async () => {
+    if (!_ld.f || _ld.conf || !currentGameId || !document.getElementById("screen-log")?.classList.contains("active")) { if (!_ld.f || _ld.conf || !currentGameId) { clearInterval(_ldTimer); _ldTimer = null; } return; }
+    const meta = await ldFeedMeta(currentGameId);
+    if (!meta) return;
+    ldFromFeed(meta.blueTeamMetadata?.participantMetadata || [], meta.redTeamMetadata?.participantMetadata || []);
+    ldRender();
+  }, 30000);
+}
+async function ldFeedMeta(gid) {
+  try {
+    const r = await fetchT(`https://feed.lolesports.com/livestats/v1/window/${gid}`);
+    if (!r.ok) return null;
+    const t = await r.text(), m = t ? (JSON.parse(t) || {}).gameMetadata : null;
+    return m && (m.blueTeamMetadata?.participantMetadata || []).length === 5 && (m.redTeamMetadata?.participantMetadata || []).length === 5 ? m : null;
+  } catch (e) { return null; }
+}
+// Saving a logged game: the order goes with it (yours, for the model's marks).
+function ldSaveWith(entry) {
+  if (!_ld.f) return;
+  const o = { f: _ld.f, bp: [], rp: [], bb: [], rb: [], src: "you", at: Date.now(), live: true };
+  _ld.seq.forEach((k, i) => { const sd = ldSideOf(i), kind = DRAFT_SEQ[i][1]; (kind === "pick" ? (sd === "blue" ? o.bp : o.rp) : (sd === "blue" ? o.bb : o.rb)).push(k || null); });
+  if (o.bp.filter(Boolean).length !== 5 || o.rp.filter(Boolean).length !== 5) return;
+  entry.tapDraft = true;
+  if (_ld.conf) entry.feedCheck = { at: _ld.conf.at, fixed: _ld.conf.fixed, doubt: _ld.conf.doubt || "" };
+  const m = loadManualOrders(); m[entry.id] = o; saveManualOrders(m);
+}
+// A logged game saved before the game started is checked when the feed has it,
+// whenever the app is open (every minute, for two days).
+async function ldConfirmSaved() {
+  const now = Date.now();
+  const todo = loadEntries().filter(e => e.tapDraft && e.gameId && !e.feedCheck && now - (Number(e.id) || now) < 2 * 864e5).slice(0, 3);
+  for (const e0 of todo) {
+    const meta = await ldFeedMeta(e0.gameId);
+    if (!meta) { if (now - (Number(e0.id) || now) > 8 * 3600e3) ldPatchEntry(e0.id, { feedCheck: { at: now, none: true } }); continue; }
+    const F = ldFeedFives(meta.blueTeamMetadata.participantMetadata, meta.redTeamMetadata.participantMetadata);
+    // Your blue and red, whichever way round the feed has them (by the champions).
+    let fC = F.champs, fP = F.players;
+    const tB = new Set((e0.champions?.blue || []).map(normChamp)), hitB = fC.blue.filter(c => tB.has(c)).length, hitR = fC.red.filter(c => tB.has(c)).length;
+    if (hitR > hitB) { fC = { blue: fC.red, red: fC.blue }; fP = { blue: fP.red, red: fP.blue }; }
+    const orders = loadManualOrders(), o = orders[e0.id];
+    let res = { fixed: [], doubt: [] };
+    if (o) { const lists = { blue: (o.bp || []).slice(), red: (o.rp || []).slice() }; res = ldFixOrder(lists, fC); o.bp = lists.blue; o.rp = lists.red; o.checked = now; orders[e0.id] = o; saveManualOrders(orders); }
+    ldPatchEntry(e0.id, { champions: { blue: fC.blue.slice(), red: fC.red.slice() }, players: { blue: fP.blue.slice(), red: fP.red.slice() },
+      feedCheck: { at: now, fixed: res.fixed, doubt: res.doubt.map(sd => sd === "blue" ? e0.blueTeam : e0.redTeam).join(" and ") } });
+  }
+}
+function ldPatchEntry(id, patch) {
+  const all = loadEntries(), e = all.find(x => x.id === id); if (!e) return;
+  Object.assign(e, patch); saveEntries(all); try { autoSync(); } catch (err) {}
+}
+setTimeout(() => { try { ldConfirmSaved(); } catch (e) {} setInterval(() => { try { ldConfirmSaved(); } catch (e) {} }, 60000); }, 8000);
 
 function renderPickInputs(bluePicks, redPicks) {
   const sort = arr => [...arr].sort((a,b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role));
@@ -10480,7 +10713,7 @@ function mhDraftOrderHtml(e) {
       onclick="mhFlex('${id}','${k}')">${champDisplay(k)}${on ? " ⇄" : ""}</button>`;
   };
   const row = (label, cells) => `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${cells.join("")}</span></div>`;
-  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Pick order · <b style="color:${col(F)};">${team(F)}</b> picked first (${F} side)${o.src === "you" ? " \u00B7 yours" : ""}${editBtn("Edit")}</div>
+  return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Pick order · <b style="color:${col(F)};">${team(F)}</b> picked first (${F} side)${o.src === "you" ? " \u00B7 yours" : ""}${e.feedCheck && !e.feedCheck.none ? ` \u00B7 <span style="color:${e.feedCheck.doubt ? "var(--yellow)" : "var(--green)"};">${e.feedCheck.doubt ? "Riot's feed disagrees on " + drEsc(e.feedCheck.doubt) + ": check it" : "checked by Riot's feed" + ((e.feedCheck.fixed || []).length ? " (fixed " + e.feedCheck.fixed.map(drEsc).join(", ") + ")" : "")}</span>` : ""}${editBtn("Edit")}</div>
     ${row("Bans", [ban(F, 0), ban(S, 0), ban(F, 1), ban(S, 1), ban(F, 2), ban(S, 2)])}
     ${row("Picks", [pick(F, 0), pick(S, 0), pick(S, 1), pick(F, 1), pick(F, 2), pick(S, 2)])}
     ${row("Bans", [ban(S, 3), ban(F, 3), ban(S, 4), ban(F, 4)])}
@@ -10607,10 +10840,11 @@ function gameNeeds(e, ctx) {
 }
 
 // ── Context tags ─────────────────────────────────────────────────────────────
-// Half-point nudges on a player's 1–10 for one game, for what the ranking alone
-// can't say: he was drafted out, or he got a free win handed to him. Each tag is
-// worth half a point, the total is capped at ±2 per player per game, and the raw
-// rank is always kept. Tags start with the 2027 season's games.
+// Nudges on a player's 1–10 for one game, for what the ranking alone can't say:
+// he was drafted out, or he got a free win handed to him. Each tag is worth half
+// a point, except "Won the game" and "Lost the game" (one play or decision that
+// flipped the game), worth a full point. The total is capped at ±2 per player
+// per game, and the raw rank is always kept. Tags start with the 2027 season's games.
 const TAGS_KEY = "draftlogger_player_tags_v1";   // synced: { gameId: { playerName: [tagId] } }
 const TAGS_FROM = "2027-01-01";
 const CONTEXT_TAGS = [
@@ -10621,7 +10855,10 @@ const CONTEXT_TAGS = [
   { id: "freeDraft",  up: false, label: "Free-win draft", hint: "the draft did the work" },
   { id: "freeLane",   up: false, label: "Free matchup",   hint: "a lane matchup handed to him" },
   { id: "gotAll",     up: false, label: "Got everything", hint: "every resource went his way" },
-  { id: "carried",    up: false, label: "Carried",        hint: "carried by teammates" }
+  { id: "carried",    up: false, label: "Carried",        hint: "carried by teammates" },
+  // One play or decision that flipped the game: a full point, his team's result only.
+  { id: "wonGame",    up: true,  label: "Won the game",   hint: "one play or decision flipped the game his team's way", w: 1, pair: "lostGame", result: "won" },
+  { id: "lostGame",   up: false, label: "Lost the game",  hint: "one play or decision flipped the game against his team", w: 1, pair: "wonGame", result: "lost" }
 ];
 const TAG_STEP = 0.5, TAG_CAP = 2;
 function loadTags() { try { return JSON.parse(localStorage.getItem(TAGS_KEY) || "{}") || {}; } catch (e) { return {}; } }
@@ -10662,7 +10899,7 @@ function draftedOutByPlayer() {
 // What the tags add to one player's rank in one game (±0.5 each, capped).
 function tagSum(list) {
   if (!list || !list.length) return 0;
-  return list.reduce((s, id) => { const t = CONTEXT_TAGS.find(x => x.id === id); return s + (t ? (t.up ? TAG_STEP : -TAG_STEP) : 0); }, 0);
+  return list.reduce((s, id) => { const t = CONTEXT_TAGS.find(x => x.id === id); return s + (t ? (t.up ? 1 : -1) * (t.w || TAG_STEP) : 0); }, 0);
 }
 function tagAdjust(list) { return Math.max(-TAG_CAP, Math.min(TAG_CAP, tagSum(list))); }
 let _tagsCache = null;
@@ -10678,7 +10915,8 @@ function toggleTag(entryId, name, tagId) {
   const t = loadTags();
   const g = t[entryId] || (t[entryId] = {});
   const list = new Set(g[name] || []);
-  if (list.has(tagId)) list.delete(tagId); else list.add(tagId);
+  if (list.has(tagId)) list.delete(tagId);
+  else { list.add(tagId); const t = CONTEXT_TAGS.find(x => x.id === tagId); if (t && t.pair) list.delete(t.pair); }   // won or lost, not both
   if (list.size) g[name] = [...list]; else delete g[name];
   if (!Object.keys(g).length) delete t[entryId];
   saveTags(t);
@@ -10700,7 +10938,10 @@ function tagChipsHtml(e, p, onToggle) {
   };
   // Only the tags in use and the suggestion show; "+ tag" opens the rest.
   const open = _tagOpen.has(e.id + "|" + p.name);
-  const shown = CONTEXT_TAGS.filter(t => open || mine.includes(t.id) || (t.id === "draftedOut" && worse === p.side));
+  // "Won the game" for the winners, "Lost the game" for the losers (both while the result isn't in).
+  const res = e.actualWinner === "blue" || e.actualWinner === "red" ? (e.actualWinner === p.side ? "won" : "lost") : null;
+  const fits = t => !t.result || !res || t.result === res;
+  const shown = CONTEXT_TAGS.filter(t => mine.includes(t.id) || (fits(t) && (open || (t.id === "draftedOut" && worse === p.side))));
   return `<div class="tag-row">${shown.map(chip).join("")}<button class="tag-chip tag-more" onclick="${onToggle}('__open')">${open ? "done" : "+ tag"}</button>${adj ? `<span class="tag-adj" title="Tags and closeness together, capped at two" style="color:${adj > 0 ? "var(--green)" : "#ff4d5e"};">${adj > 0 ? "+" : "\u2212"}${Math.abs(adj)}</span>` : ""}</div>`;
 }
 function mhToggleTag(id, name, tagId) {
@@ -10973,7 +11214,7 @@ function stealsByPlayer() {
 }
 
 function mhWinCurveHtml(e) {
-  const g = riotGameId(e.id); if (!g || typeof lwpCurveSvg !== "function") return "";
+  const g = gameRiotId(e); if (!g || typeof lwpCurveSvg !== "function") return "";
   if (!_statLines) { if (!mhWinCurveHtml._loading) { mhWinCurveHtml._loading = true; statLoadAll().then(() => { try { renderMatchHistory(); } catch (err) {} }); } return ""; }
   const l = _statLines.get(String(g)); if (!l) return "";
   const svg = lwpCurveSvg(l); if (!svg) return "";
@@ -11100,7 +11341,7 @@ async function riotVodFor(e) {
   if (e.riotVod) return e.riotVod;
   const have = loadRiotVods();
   if (have[e.id]) { if (!isTestCopy()) patchGames(new Map([[e.id, { riotVod: have[e.id] }]])); return have[e.id]; }
-  const gid = riotGameId(e.id), n = Number(e.gameNumber) || 0;
+  const gid = gameRiotId(e), n = Number(e.gameNumber) || 0;
   if (!gid || !n) return "";
   try {
     const d = await apiGetRaw("/getEventDetails", { id: String(BigInt(gid) - BigInt(n)) });
@@ -11137,7 +11378,7 @@ async function mhPaintVod() {
   let e = _mhById.get(cur.id) || loadAllGameDataWithPreseason().find(x => x.id === cur.id);
   if (!e) { mhCloseVod(); return; }
   if (!_dOrders) { await loadDraftOrders(); if (!_mhVod || _mhVod.id !== cur.id) return; }
-  if (!e.riotVod && !loadRiotVods()[e.id] && riotGameId(e.id)) {
+  if (!e.riotVod && !loadRiotVods()[e.id] && gameRiotId(e)) {
     el.innerHTML = `<div class="mh-vp-bar"><b>${e.blueTeam} vs ${e.redTeam}</b><button onclick="mhCloseVod()" title="Close">\u2715</button></div><div style="font-size:12px;color:var(--muted);padding:4px 0 6px;">Getting the VOD from Riot\u2026</div>`;
     e = { ...e, riotVod: await riotVodFor(e) };
     if (!_mhVod || _mhVod.id !== cur.id) return;
@@ -11297,7 +11538,7 @@ function scoresSeriesHtml(m) {
   const g = m.games[sel];
   if (!g) return head;
   const bLabel = g.blueKey === m.a ? m.labelA : m.labelB, rLabel = g.blueKey === m.a ? m.labelB : m.labelA;
-  const rid = riotGameId(g.e.id);
+  const rid = gameRiotId(g.e);
   let board;
   if (!rid) board = `<div class="sb-empty">${resolveLeague(g.e.league || "") === "LPL" ? "LPL games aren't on Riot's live feed, so there's no scoreboard \u2014 just the draft." : "No Riot game id stored for this game, so there's no scoreboard."}</div>`;
   else {
@@ -14097,9 +14338,11 @@ function loadMarks() {
   return s;
 }
 function saveMarks(s) { localStorage.setItem(MARK_KEY, JSON.stringify(s)); try { requestSync(); } catch (e) {} }
-function marksOf(gameId) { const g = loadMarks()[gameId] || {}; const o = {}; for (const [k, v] of Object.entries(g)) if (v && MARK_BY[v.m]) o[k] = v; return o; }
-function mkEdit(gameId, k, fn) {
+function marksOf(gameId) { const g = loadMarks()[gameId] || {}; const o = {}; for (const [k, v] of Object.entries(g)) if (v && MARK_BY[v.m]) o[normChamp(k) || k] = v; return o; }
+function mkEdit(gameId, k0, fn) {
   const s = JSON.parse(JSON.stringify(loadMarks())), g = s[gameId] || {};
+  const k = normChamp(k0) || k0;
+  for (const old of Object.keys(g)) if (old !== k && (normChamp(old) || old) === k) { if (!g[k]) g[k] = g[old]; delete g[old]; }   // an old spelling moves over
   const v = fn(g[k] ? { ...g[k] } : {});
   if (v && MARK_BY[v.m]) g[k] = v; else delete g[k];
   s[gameId] = g;                       // an emptied game stays as {} so the clear syncs
@@ -14414,7 +14657,7 @@ async function healthRun() {
         for (const e of loadAllGameData()) {
           const d = String(e.date || "").slice(0, 10);
           if (d < from || d > yday || e.isStandaloneBet) continue;
-          const rid = riotGameId(e.id); if (!rid || _statLines.get(String(rid))) continue;
+          const rid = gameRiotId(e); if (!rid || _statLines.get(String(rid))) continue;
           if (resolveLeague(e.league) !== "LPL") missing.push(e);
         }
         if (missing.length) {
@@ -14526,7 +14769,7 @@ function mhTapKda(id, side, i, j, v) {
 }
 function mhTapsHtml(e) {
   if (String(e.date || "") < draftSeasonFrom() || !(e.players?.blue || []).length || !(e.players?.red || []).length) return "";
-  if (_statLines && _statLines.get(String(riotGameId(e.id)))) return "";   // the recorder has this one
+  if (_statLines && _statLines.get(String(gameRiotId(e)))) return "";   // the recorder has this one
   const g = loadTaps()[e.id] || { lane: [], kda: { blue: [], red: [] } }, id = mhJsId(e.id);
   const ROLE = ["Top", "Jungle", "Mid", "Bot", "Support"], T = s => drEsc(s === "blue" ? e.blueTeam : e.redTeam);
   const b = (i, v, label, col) => `<button class="mh-steal-add" style="${g.lane[i] === v ? `background:${col};color:#fff;border-color:${col};` : ""}" onclick="mhTapLane('${id}',${i},${v})">${label}</button>`;
@@ -14601,7 +14844,7 @@ function psCompute() {
   // Each line's players take their names from the same game in your data (same
   // game, same slot), so a name Riot spells differently can't split a player in two.
   const appByRiot = new Map();
-  for (const e of loadAllGameData()) { if (String(e.date) < from) continue; const r = riotGameId(e.id); if (r && (e.players?.blue || []).length === 5 && (e.players?.red || []).length === 5) appByRiot.set(String(r), e); }
+  for (const e of loadAllGameData()) { if (String(e.date) < from) continue; const r = gameRiotId(e); if (r && (e.players?.blue || []).length === 5 && (e.players?.red || []).length === 5) appByRiot.set(String(r), e); }
   const rows = [];
   for (const l of lines) {
     const P = l.players, mins = l.len / 60;
@@ -14685,7 +14928,7 @@ function psCompute() {
       const ab = new Set((e.players.blue || []).map(n => statKey(n, e.blueTeam))), ar = new Set((e.players.red || []).map(n => statKey(n, e.redTeam)));
       const same = lab.blue.filter(h => ab.has(norm(h))).length >= 3, swapped = !same && lab.blue.filter(h => ar.has(norm(h))).length >= 3;
       if (!same && !swapped) continue;
-      const line = _statLines.get(String(riotGameId(gid))), tp = taps[gid];
+      const line = _statLines.get(String(gameRiotId(e))), tp = taps[gid];
       let used = false;
       for (const ls of [0, 1]) {
         const appSide = (ls === 0) === same ? "blue" : "red", handles = ls === 0 ? lab.blue : lab.red;
@@ -16445,6 +16688,7 @@ function saveEntry() {
       predConf: null,
       bet: null
     };
+    ldSaveWith(entry);
     const entries = loadEntries();
     entries.unshift(entry);
     saveEntries(entries);
@@ -16470,6 +16714,7 @@ function saveEntry() {
     league: document.getElementById("league").value.trim(),
     eventContext: document.getElementById("event-context").value.trim(),
     gameNumber: currentGameNumber,
+    gameId: currentGameId || null,
     blueTeam, redTeam,
     champions: JSON.parse(JSON.stringify(pickedChamps)),
     players:   JSON.parse(JSON.stringify(pickedPlayers)),
@@ -16503,6 +16748,7 @@ function saveEntry() {
     retro: !!retroactiveWinner
   };
 
+  ldSaveWith(entry);
   const entries = loadEntries();
   entries.unshift(entry);
   saveEntries(entries);
@@ -16559,6 +16805,7 @@ function clearForm() {
   resetBetForm();
   updateColTitles();
   initPickInputs();
+  currentGameId = null; ldReset(); try { ldRender(); } catch (e) {}
 }
 
 // ── Results screen ────────────────────────────────────────────────────────────
@@ -17147,6 +17394,10 @@ async function autoCheckResults() {
         // Find the winner from the match result
         const winnerTeam = ev.match.teams.find(t => t.result && t.result.outcome === "win");
         if (!winnerTeam) continue;
+        // That's the series. Unless the loser won no game, it doesn't say who won
+        // this one (the automatic import fills those in game by game).
+        const loserTeam = ev.match.teams.find(t => t !== winnerTeam);
+        if (loserTeam && (loserTeam.result?.gameWins || 0) > 0) continue;
 
         const winnerCode = (winnerTeam.code || winnerTeam.name || "").toUpperCase();
         const side = winnerCode === entryBlue ? "blue" : winnerCode === entryRed ? "red" : null;
@@ -18716,6 +18967,15 @@ function riotGameId(id) {
   const m = /^(?:riot|bulk|autolog)_(\d{6,})(?:_|$)/.exec(String(id || ""));
   return m ? m[1] : null;
 }
+// A game's Riot id, from an imported game's own id or, for a game you logged,
+// the live game it was opened from (or that the import matched it to). Joins
+// to the recorder's stat lines, the live curve, VODs and the bot go through this.
+function gameRiotId(e) {
+  if (!e) return null;
+  const r = riotGameId(e.id); if (r) return r;
+  const g = String(e.gameId || "");
+  return /^\d{6,}$/.test(g) ? g : null;
+}
 // With a full draft the draft identifies the game, whatever game number each
 // copy carries. Otherwise fall back to the key the rest of the app counts by.
 function dupCleanKey(e) {
@@ -18982,7 +19242,7 @@ function renderStreakCard() {
 const DDRAGON_CACHE_KEY = "draftlogger_ddragon_v1";
 const CHAMP_KEY_FIX = {
   "wukong":"MonkeyKing","nunu & willump":"Nunu","nunu and willump":"Nunu",
-  "renata glasc":"Renata","dr. mundo":"DrMundo","dr mundo":"DrMundo",
+  "renata glasc":"Renata","renataglasc":"Renata","renata":"Renata","dr. mundo":"DrMundo","dr mundo":"DrMundo",
   "jarvan iv":"JarvanIV","kog'maw":"KogMaw","rek'sai":"RekSai","kai'sa":"Kaisa",
   "kha'zix":"Khazix","cho'gath":"Chogath","vel'koz":"Velkoz","bel'veth":"Belveth",
   "k'sante":"KSante","master yi":"MasterYi","miss fortune":"MissFortune",
@@ -19032,12 +19292,27 @@ async function ensureChampionData() {
     else { _ddVersion = _ddVersion || "14.24.1"; }
   }
 }
+// Sources spell champions their own way ("Renata", "Renata Glasc",
+// "RenataGlasc"), so the last lookup is on letters alone against every known
+// name and Data Dragon id. Without it "RenataGlasc" became its own champion
+// with no icon.
+let _champLetters = null, _champLettersFrom = null;
+function champLetters() {
+  if (_champLetters && _champLettersFrom === _champNameMap) return _champLetters;
+  const m = {}, put = (name, id) => { const l = String(name).toLowerCase().replace(/[^a-z]/g, ""); if (l && !m[l]) m[l] = id; };
+  for (const [n, id] of Object.entries(CHAMP_KEY_FIX)) { put(n, id); put(id, id); }
+  if (_champNameMap) for (const [n, id] of Object.entries(_champNameMap)) { put(n, id); put(id, id); }
+  _champLetters = m; _champLettersFrom = _champNameMap;
+  return m;
+}
 function champKey(name) {
   if (!name) return null;
   const raw = String(name).trim();
   const lower = raw.toLowerCase();
   if (_champNameMap && _champNameMap[lower]) return _champNameMap[lower];
   if (CHAMP_KEY_FIX[lower]) return CHAMP_KEY_FIX[lower];
+  const byLetters = champLetters()[lower.replace(/[^a-z]/g, "")];
+  if (byLetters) return byLetters;
   return raw.split(/[^a-zA-Z]+/).filter(Boolean)
     .map(w => w[0].toUpperCase() + w.slice(1).toLowerCase()).join("");
 }
@@ -23491,7 +23766,7 @@ function scoutReportData(k, since) {
   for (const e of games) {
     const s = sideOf(e), won = e.actualWinner === s;
     let lead = null, len = null;
-    const sl = typeof _statLines !== "undefined" && _statLines ? _statLines.get(String(riotGameId(e.id))) : null;
+    const sl = typeof _statLines !== "undefined" && _statLines ? _statLines.get(String(gameRiotId(e))) : null;
     if (sl && sl.tl) {
       // The recorder's own blue side; this team is on it when its code matches, else on red.
       const g = _fdGoldAt(sl, 900), onBlue = teamKey(sl.blue) === k ? true : teamKey(sl.red) === k ? false : s === "blue";
@@ -30784,7 +31059,7 @@ async function oddsSync() {
 async function oddsApply(lines) {
   if (!lines.length) return [];
   const byGame = new Map();
-  for (const e of loadAllGameDataWithPreseason()) { const g = riotGameId(e.id); if (g) byGame.set(String(g), e); }
+  for (const e of loadAllGameDataWithPreseason()) { const g = gameRiotId(e); if (g) byGame.set(String(g), e); }
   const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const same = (a, b) => norm(a) === norm(b) || (resolveTeam(a) && resolveTeam(a) === resolveTeam(b));
   const patches = new Map(), left = [];
@@ -30935,7 +31210,7 @@ async function botCall(path, body) {
 // Where you and the bot bet the same game: each side shows the other's bet.
 function botBetFor(e) {
   if (typeof _bot === "undefined" || !_bot || !Array.isArray(_bot.bets)) return null;
-  const g = riotGameId(e && e.id); if (!g) return null;
+  const g = gameRiotId(e); if (!g) return null;
   return _bot.bets.find(b => String(b.game_id) === String(g) && b.status === "filled") || null;
 }
 function botBetNoteHtml(e) {
@@ -33856,6 +34131,21 @@ async function runAutoLog(silent = true, opt) {
 
   let added = 0, unsaved = [];
   const loggedIdx = buildLoggedGameIndex();
+  // Games you logged by hand: the import skips them (yours win), but it still
+  // gives them what Riot knows and yours lacks: the Riot id (so the recorder's
+  // stat lines, the live curve and VODs join), the players, and a result it's
+  // certain of. Results only from 2027 on, so 2026 money stays as it is.
+  const handPatch = new Map(), handByRiot = new Map(), handByKey = new Map(), handNeed = new Set();
+  try {
+    for (const e of loadEntries()) {
+      if (e.isStandaloneBet || e.isBulkImport) continue;
+      if (e.gameId) handByRiot.set(String(e.gameId), e);
+      // A series of yours still missing something is read even when every game is stored.
+      if (!e.gameId || (!e.actualWinner && String(e.date || "") >= "2027-01-01")) handNeed.add(loggedGameKey(e.date, resolveTeam(e.blueTeam), resolveTeam(e.redTeam)));
+      const k = loggedGameKey(e.date, resolveTeam(e.blueTeam), resolveTeam(e.redTeam)) + "#" + String(e.gameNumber ?? "");
+      handByKey.set(k, handByKey.has(k) ? null : e);   // two of yours on one key: leave both
+    }
+  } catch (e) {}
   // Results already known for certain — games you logged or corrected, and
   // settled imports. The series' other games are worked out around them: with
   // your games 1 and 3 and the running score, game 2 has only one answer, even
@@ -33963,7 +34253,8 @@ async function runAutoLog(silent = true, opt) {
         if (t.length >= 2 && played) {
           const lk = loggedGameKey(date, t[0].code || t[0].name, t[1].code || t[1].name);
           const seen = loggedIdx.get(lk);
-          if (seen && [...seen].filter(v => v != null).length >= played) {
+          const yoursNeed = handNeed.has(lk) || handNeed.has(loggedGameKey(date, resolveTeam(t[0].code || t[0].name), resolveTeam(t[1].code || t[1].name)));
+          if (seen && [...seen].filter(v => v != null).length >= played && !yoursNeed) {
             if (open) continue;
             if (!recheck.has(lk) || recheckQueued >= RECHECK_PER_RUN) continue;
             recheckQueued++;
@@ -34057,6 +34348,20 @@ async function runAutoLog(silent = true, opt) {
           seriesWinner?.result?.gameWins || 0, seriesLoser?.result?.gameWins || 0, isSweep);
         // Keep score on the last-frame read wherever the result is known anyway.
         rows.forEach(r => { if (r.conf === "certain" && r.winner) noteFrameCheck(r.feedWinner, r.winner); });
+        for (const r of rows) {
+          if (!r.stored) continue;
+          let h = handByRiot.get(String(r.g.id)) || null;
+          if (!h) { h = handByKey.get(loggedGameKey(date, resolveTeam(r.bc), resolveTeam(r.rc)) + "#" + String(r.g.number ?? "")) || null; if (h && h.gameId && String(h.gameId) !== String(r.g.id)) h = null; }
+          if (!h) continue;
+          const p = handPatch.get(h.id) || {};
+          if (!h.gameId) p.gameId = String(r.g.id);
+          const up = t => String(resolveTeam(t) || t || "").toUpperCase().trim();
+          const flip = up(r.bc) === up(h.redTeam) && up(r.bc) !== up(h.blueTeam);
+          const fp = r.players || {};
+          if (!(h.players?.blue || []).some(Boolean) && (fp.blue || []).length === 5 && (fp.red || []).length === 5) p.players = flip ? { blue: fp.red, red: fp.blue } : { blue: fp.blue, red: fp.red };
+          if (!h.actualWinner && r.winner && r.conf === "certain" && String(h.date || "") >= "2027-01-01") { p.actualWinner = flip ? (r.winner === "blue" ? "red" : "blue") : r.winner; p.autoResolved = true; }
+          if (Object.keys(p).length) handPatch.set(h.id, p);
+        }
         // Games of this series already stored: correct any result that was a
         // guess and is now settled differently, or settled at all.
         for (const r of rows) {
@@ -34101,6 +34406,20 @@ async function runAutoLog(silent = true, opt) {
     }
 
     flush();
+    // Your games: read again now, so nothing you did during the run is lost.
+    if (handPatch.size) {
+      const all = loadEntries(); let n = 0;
+      for (const e of all) {
+        const p = handPatch.get(e.id); if (!p) continue;
+        if (e.actualWinner) { delete p.actualWinner; delete p.autoResolved; }
+        if (e.gameId) delete p.gameId;
+        if ((e.players?.blue || []).some(Boolean)) delete p.players;
+        if (!Object.keys(p).length) continue;
+        Object.assign(e, p); n++;
+        if (p.actualWinner && e.bet) { try { applyBetResultToBankroll(e); } catch (x) {} }
+      }
+      if (n) { saveEntries(all); try { autoSync(); } catch (x) {} }
+    }
     try { localStorage.setItem(RECHECK_KEY, JSON.stringify(recheckDone)); } catch(e) {}
     try {
       const rp = JSON.parse(localStorage.getItem(REPAIR_PROGRESS_KEY) || "{}") || {};
@@ -39711,7 +40030,7 @@ function show(screen) {
     if (screen === "scouting")   renderScouting();
     if (screen === "findings")   renderFindings();
     if (["lab", "log", "today", "dashboard"].includes(screen)) { try { window.labApi && labApi.start(); } catch(e) {} }
-    if (screen === "log") { try { renderLogLab(); } catch(e) {} }
+    if (screen === "log") { try { renderLogLab(); } catch(e) {} try { ldRender(); } catch(e) {} }
     if (screen === "teams")      { renderTeamRatings(); renderTeamsList(); }
     if (screen === "tiers")     renderTiers();
     if (screen === "war") { try { renderWar(); } catch (e) { logAppError("render", e.message, "renderWar"); } }
