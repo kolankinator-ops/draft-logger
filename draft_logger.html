@@ -558,6 +558,10 @@
   .do-row { display:flex;gap:6px;align-items:flex-start;margin-top:3px; }
   .do-lab { flex:none;width:38px;font-size:10px;color:var(--muted);padding-top:4px; }
   .do-cells { display:flex;flex-wrap:wrap;gap:4px; }
+  .sw-list { display:flex;flex-direction:column; }
+  .sw-row { display:grid;grid-template-columns:18px minmax(0,58px) 30px minmax(0,1fr) 42px minmax(0,1.3fr);gap:5px;align-items:center;font-size:11.5px;padding:3px 0;border-top:1px solid var(--border); }
+  .sw-row > * { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+  .sw-k { color:var(--muted);font-size:10px; }
   .mc-t { width:100%;border-collapse:collapse;font-size:11.5px; }
   .mc-t th { text-align:left;font-weight:600;color:var(--muted);font-size:10.5px;padding:3px 4px;border-bottom:1px solid var(--border); }
   .mc-t td { padding:4px;border-bottom:1px solid var(--border); }
@@ -1147,15 +1151,14 @@ details.mp-old>summary span{font-size:11px}
       <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;">Today &amp; yesterday — open in the full form (odds, bet)</div>
       <div id="recent-pills"></div>
     </div>
-    <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-        <div style="font-size:12px;font-weight:600;color:var(--muted);">Missed games <span id="bl-count" style="font-weight:400;"></span></div>
-        
-      </div>
+    <details id="bl-fold" style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px;" ontoggle="try { localStorage.setItem('draftlogger_bl_open_v1', this.open ? '1' : '0'); } catch (e) {}">
+      <summary style="display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;list-style:none;">
+        <div style="font-size:12px;font-weight:600;color:var(--muted);">▸ Missed games <span id="bl-count" style="font-weight:400;"></span></div>
+      </summary>
       <div style="font-size:11px;color:var(--muted);margin-top:3px;line-height:1.5;">Result hidden. Each tap saves on its own — rate as many as you like and keep scrolling. Tap a choice again to clear it.</div>
       <div id="bl-autolog" style="font-size:11px;color:var(--yellow);margin-top:3px;min-height:0;"></div>
       <div id="bl-list" class="bl-list"></div>
-    </div>
+    </details>
   </div>
 
   <!-- VOD browser section -->
@@ -1225,6 +1228,64 @@ details.mp-old>summary span{font-size:11px}
     </div>
   </div>
 
+  <div class="card" id="call-card" style="margin-bottom:14px;">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+      <div class="card-title" style="margin-bottom:0;flex:1;">Model</div>
+      <button id="blind-mode-btn" class="btn btn-ghost" style="font-size:12px;padding:5px 12px;white-space:nowrap;" onclick="toggleBlindMode()">Hide model</button>
+    </div>
+    <div id="blind-mode-note" style="display:none;"></div>
+    <div id="call-body"></div>
+    <div style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div>
+        <label id="mkt-blue-label">Blue odds</label>
+        <input type="number" id="mkt-blue-odds" step="0.01" min="1.01" placeholder="e.g. 1.85" oninput="queuePrediction()">
+      </div>
+      <div>
+        <label id="mkt-red-label">Red odds</label>
+        <input type="number" id="mkt-red-odds" step="0.01" min="1.01" placeholder="e.g. 2.10" oninput="queuePrediction()">
+      </div>
+    </div>
+    <div id="call-edge"></div>
+    <details id="call-details" style="margin-top:10px;" ontoggle="try { localStorage.setItem('draftlogger_call_details_v1', this.open ? '1' : '0'); } catch (e) {}">
+      <summary style="font-size:11.5px;color:var(--muted);cursor:pointer;">Every model, the reasons and bet sizing</summary>
+      <div style="margin-top:8px;">
+    <div id="model-prediction" style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;display:none;">
+      <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;">Original model <span style="text-transform:none;font-weight:400;letter-spacing:0;">· the 14-factor model; prices and bet suggestions use the Model Lab below</span></div>
+      <div id="model-bar" style="height:8px;border-radius:4px;background:var(--border);overflow:hidden;margin-bottom:6px;">
+        <div id="model-bar-fill" style="height:100%;background:var(--blue);border-radius:4px;transition:width .3s;"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+        <span id="model-blue-pct" style="font-size:13px;font-weight:700;color:var(--blue);"></span>
+        <span id="model-call" style="font-size:12px;color:var(--muted);"></span>
+        <span id="model-red-pct" style="font-size:13px;font-weight:700;color:var(--red);"></span>
+      </div>
+      <div id="model-factors" style="font-size:11px;color:var(--muted);line-height:1.8;"></div>
+      <div id="model-cal-note" style="display:none;font-size:11px;line-height:1.5;margin-top:6px;"></div>
+  <div id="model-streak-note" style="display:none;font-size:11px;line-height:1.6;border-radius:8px;padding:9px 11px;margin-top:8px;"></div>
+  <div id="model-band-note" style="display:none;font-size:11px;line-height:1.6;border-radius:8px;padding:9px 11px;margin-top:8px;color:var(--muted);"></div>
+  <div id="model-warning" style="font-size:11px;color:var(--yellow);margin-top:6px;display:none;"></div>
+      <div id="model-bet-sizing" style="display:none;margin-top:8px;padding:10px 12px;background:var(--bg);border-radius:8px;border-left:3px solid var(--green);font-size:12px;line-height:1.8;"></div>
+
+      <!-- I disagree -->
+      <div id="model-disagree-wrap" style="display:none;margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
+        <div id="model-disagree-state-agree" style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:12px;color:var(--muted);">Think the model is wrong?</span>
+          <button onclick="setModelDisagreement(true)" style="background:none;border:1px solid var(--border);border-radius:6px;padding:5px 12px;font-size:12px;color:var(--text);cursor:pointer;">↩ I disagree</button>
+        </div>
+        <div id="model-disagree-state-disagree" style="display:none;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <span style="font-size:12px;font-weight:700;color:var(--yellow);">⚠ Going against the model</span>
+            <button onclick="setModelDisagreement(false)" style="background:none;border:none;font-size:11px;color:var(--muted);cursor:pointer;">↩ Agree with model</button>
+          </div>
+          <div id="model-disagree-sizing" style="padding:8px 12px;background:var(--bg);border-radius:8px;border-left:3px solid var(--yellow);font-size:12px;line-height:1.8;"></div>
+        </div>
+      </div>
+    </div>
+
+      <div id="lab-log-panel"></div>
+      </div>
+    </details>
+  </div>
   <div class="card" id="ld-card" style="margin-bottom:14px;"></div>
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -1384,7 +1445,7 @@ details.mp-old>summary span{font-size:11px}
   </div>
 
   <div class="card" id="prediction-card">
-    <div class="card-title">Prediction</div>
+    <div class="card-title">Your read</div>
 
     <span class="advantage-label" style="margin-top:0;">Draft preference — which side drew up the better draft?</span>
     <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:6px;" id="draft-pref-row">
@@ -1428,50 +1489,6 @@ details.mp-old>summary span{font-size:11px}
       <button class="three-btn red" onclick="setAdv('skill','red')"><span id="skill-adv-red-lbl">Red side</span></button>
     </div>
 
-    <span class="advantage-label">Predicted winner — taking everything into account</span>
-
-    <!-- Model prediction -->
-    <div id="blind-mode-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:9px 12px;margin-bottom:10px;">
-      <div>
-        <div style="font-size:12px;font-weight:600;">Blind mode</div>
-        <div id="blind-mode-note" style="font-size:11px;color:var(--muted);margin-top:1px;">Model visible. Hide it to log a read the model can't anchor.</div>
-      </div>
-      <button id="blind-mode-btn" class="btn btn-ghost" style="font-size: 12px; padding: 5px 12px; white-space: nowrap;" onclick="toggleBlindMode()">Hide model</button>
-    </div>
-    <div id="model-prediction" style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;display:none;">
-      <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;">Original model <span style="text-transform:none;font-weight:400;letter-spacing:0;">· the 14-factor model; prices and bet suggestions use the Model Lab below</span></div>
-      <div id="model-bar" style="height:8px;border-radius:4px;background:var(--border);overflow:hidden;margin-bottom:6px;">
-        <div id="model-bar-fill" style="height:100%;background:var(--blue);border-radius:4px;transition:width .3s;"></div>
-      </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-        <span id="model-blue-pct" style="font-size:13px;font-weight:700;color:var(--blue);"></span>
-        <span id="model-call" style="font-size:12px;color:var(--muted);"></span>
-        <span id="model-red-pct" style="font-size:13px;font-weight:700;color:var(--red);"></span>
-      </div>
-      <div id="model-factors" style="font-size:11px;color:var(--muted);line-height:1.8;"></div>
-      <div id="model-cal-note" style="display:none;font-size:11px;line-height:1.5;margin-top:6px;"></div>
-  <div id="model-streak-note" style="display:none;font-size:11px;line-height:1.6;border-radius:8px;padding:9px 11px;margin-top:8px;"></div>
-  <div id="model-band-note" style="display:none;font-size:11px;line-height:1.6;border-radius:8px;padding:9px 11px;margin-top:8px;color:var(--muted);"></div>
-  <div id="model-warning" style="font-size:11px;color:var(--yellow);margin-top:6px;display:none;"></div>
-      <div id="model-bet-sizing" style="display:none;margin-top:8px;padding:10px 12px;background:var(--bg);border-radius:8px;border-left:3px solid var(--green);font-size:12px;line-height:1.8;"></div>
-
-      <!-- I disagree -->
-      <div id="model-disagree-wrap" style="display:none;margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
-        <div id="model-disagree-state-agree" style="display:flex;align-items:center;justify-content:space-between;">
-          <span style="font-size:12px;color:var(--muted);">Think the model is wrong?</span>
-          <button onclick="setModelDisagreement(true)" style="background:none;border:1px solid var(--border);border-radius:6px;padding:5px 12px;font-size:12px;color:var(--text);cursor:pointer;">↩ I disagree</button>
-        </div>
-        <div id="model-disagree-state-disagree" style="display:none;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <span style="font-size:12px;font-weight:700;color:var(--yellow);">⚠ Going against the model</span>
-            <button onclick="setModelDisagreement(false)" style="background:none;border:none;font-size:11px;color:var(--muted);cursor:pointer;">↩ Agree with model</button>
-          </div>
-          <div id="model-disagree-sizing" style="padding:8px 12px;background:var(--bg);border-radius:8px;border-left:3px solid var(--yellow);font-size:12px;line-height:1.8;"></div>
-        </div>
-      </div>
-    </div>
-
-    <div id="lab-log-panel"></div>
     <div id="pred-winner-section">
     <span class="advantage-label">Predicted winner — taking everything into account</span>
     <div class="pred-grid">
@@ -1482,16 +1499,6 @@ details.mp-old>summary span{font-size:11px}
         <span id="pred-red-label">Red side wins</span>
       </button>
     </div>
-    </div>
-    <div style="margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-      <div>
-        <label id="mkt-blue-label">Blue side odds <span style="font-weight:400;color:var(--muted);">(optional)</span></label>
-        <input type="number" id="mkt-blue-odds" step="0.01" min="1.01" placeholder="e.g. 1.85" oninput="queuePrediction()">
-      </div>
-      <div>
-        <label id="mkt-red-label">Red side odds <span style="font-weight:400;color:var(--muted);">(optional)</span></label>
-        <input type="number" id="mkt-red-odds" step="0.01" min="1.01" placeholder="e.g. 2.10" oninput="queuePrediction()">
-      </div>
     </div>
     <label style="margin-top:12px;">Notes (what stands out about this draft?)</label>
     <div id="log-team-notes" style="margin-bottom:10px;"></div>
@@ -1685,8 +1692,11 @@ details.mp-old>summary span{font-size:11px}
     <h2>Scoreboard</h2>
     <div class="card">
       <table id="lab-board"></table>
-      <div class="tiny muted" style="margin-top:10px">Every game is predicted using only earlier games, then learned from. “Since Apr 1” is the stretch the settings were never tuned on. Tap a model to see how honest its confidence is.</div>
+      <div class="tiny muted" style="margin-top:10px">Every game is predicted using only earlier games, then learned from. “Since Apr 1” is the stretch the settings were never tuned on (unless the 2027 settings check below switched them; it says which games it used). Tap a model to see how honest its confidence is.</div>
     </div>
+
+    <h2>Lane form &amp; settings</h2>
+    <div class="card"><div id="lab-lanes"></div></div>
 
     <h2>Scorecard</h2>
     <div class="card"><div id="lab-scorecard"></div></div>
@@ -2865,7 +2875,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.17-b319";
+const BUILD_VERSION = "2026.12.18-b326";
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -4276,8 +4286,8 @@ function initPickInputs() {
 // checks it: every champion goes to its real role, the real five go in, and a
 // tap it can tell was wrong (one champion off on a side) is fixed, here or on
 // the saved game. The order is saved with the game, for the model's marks.
-let _ld = { f: null, seq: [], q: "", conf: null, open: false };
-function ldReset() { _ld = { f: null, seq: [], q: "", conf: null, open: false }; }
+let _ld = { f: null, seq: [], q: "", conf: null, open: false, pins: { blue: {}, red: {} }, sel: null };
+function ldReset() { _ld = { f: null, seq: [], q: "", conf: null, open: false, pins: { blue: {}, red: {} }, sel: null }; }
 let _ldStats = null;
 function ldStats() {
   loadAllGameData();
@@ -4315,17 +4325,35 @@ function ldFillPlayers() {
   }
 }
 // Picks to roles: the way that fits the five best (how often each plays the
-// champion, and how often it's played in that role at all).
+// champion, and how often it's played in that role at all). A champion you
+// moved stays where you put it; the rest fit around it.
 function ldAssign(sd, picks) {
   const S = ldStats(), P = (pickedPlayers[sd] || []).map(n => rosterPid(n || ""));
+  const pins = (_ld.pins && _ld.pins[sd]) || {}, fixed = picks.map(c => (c in pins ? pins[c] : null));
+  const seen = new Set(); fixed.forEach((r, i) => { if (r == null) return; if (seen.has(r)) fixed[i] = null; else seen.add(r); });   // two pinned to one role: the later one moves
   const score = (c, r) => { const m = P[r] && S.pc.get(P[r]); return Math.log(1 + 4 * (m ? m.get(c) || 0 : 0)) + 0.6 * Math.log(1 + (S.cr.get(c) || [0, 0, 0, 0, 0])[r]); };
   let best = [], bestS = -Infinity; const used = Array(5).fill(false), cur = [];
+  fixed.forEach(r => { if (r != null) used[r] = true; });
   const go = k => {
     if (k === picks.length) { const t = cur.reduce((a, r, i) => a + score(picks[i], r), 0); if (t > bestS + 1e-9) { bestS = t; best = cur.slice(); } return; }
+    if (fixed[k] != null) { cur.push(fixed[k]); go(k + 1); cur.pop(); return; }
     for (let r = 0; r < 5; r++) if (!used[r]) { used[r] = true; cur.push(r); go(k + 1); cur.pop(); used[r] = false; }
   };
   go(0);
   return best;
+}
+// Tap a champion, then the role (or champion) it should swap with.
+function ldRoleTap(sd, r) {
+  const s0 = _ld.sel;
+  if (!s0 || s0.sd !== sd) { _ld.sel = pickedChamps[sd][r] ? { sd, r } : null; ldRender(); return; }
+  _ld.sel = null;
+  if (s0.r !== r) {
+    const a = pickedChamps[sd][s0.r], b = pickedChamps[sd][r], pins = _ld.pins[sd];
+    if (a) pins[a] = r;
+    if (b) pins[b] = s0.r;
+    ldApply();
+  }
+  ldRender();
 }
 function ldPaintGrid() {
   ["blue", "red"].forEach(sd => {
@@ -4392,6 +4420,14 @@ function ldRender() {
     const row = (label, a, b) => { const c = []; for (let i = a; i <= b; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
     h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
     if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="ldUndo()">Undo</button>`;
+    // Roles as worked out so far; tap one champion and then another role to swap.
+    if (_ld.seq.some((c, i) => c && DRAFT_SEQ[i][1] === "pick")) {
+      const sel = _ld.sel;
+      h += `<div style="margin:6px 0 2px;">${["blue", "red"].map(sd => `<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-bottom:4px;">${ROLES.map((ro, r) => {
+        const c = pickedChamps[sd][r], on = sel && sel.sd === sd && sel.r === r, pin = c && _ld.pins[sd] && c in _ld.pins[sd];
+        return `<button onclick="ldRoleTap('${sd}', ${r})" style="font-size:10.5px;padding:4px 2px;border-radius:6px;cursor:pointer;background:${on ? col(sd) : "none"};color:${on ? "#fff" : "var(--text)"};border:1px ${c ? "solid" : "dashed"} ${col(sd)};min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${pin ? "you put this here" : "tap, then tap the role to swap with"}"><span style="color:${on ? "#fff" : "var(--muted)"};">${ROLE_ABBR[ro]}</span> ${c ? esc(champDisplay(c)) + (pin ? " \u2022" : "") : "\u2014"}</button>`;
+      }).join("")}</div>`).join("")}<div style="font-size:10.5px;color:var(--muted);">${sel ? "Now tap the role to swap it with." : "Roles are worked out as you go; a flex pick in the wrong role: tap it, then the right role. Riot's feed has the final say at game start."}</div></div>`;
+    }
     if (k < DRAFT_SEQ.length) {
       const [, kind] = DRAFT_SEQ[k], sd = ldSideOf(k);
       const nth = _ld.seq.slice(0, k).filter((x, i) => DRAFT_SEQ[i][1] === kind && ldSideOf(i) === sd).length + 1;
@@ -10742,6 +10778,18 @@ function setFsChoice(id, v) {
 }
 function mhFsChoice(id, v) { setFsChoice(id, v); mhRepaint(id); }
 function fsTook(chooser, first) { return !chooser || !first ? null : chooser === first ? "first pick" : "side"; }
+// What the team with First Selection took, for the stats: your answer decides.
+// "Side" is the side; "pick order" is first or second pick by the recorded pick
+// order (first pick when there's no pick order yet, which is what taking the
+// pick order nearly always means). Only when you haven't answered does it go
+// by who picked first.
+function fsTookOf(e, side, first, store) {
+  if (!side) return null;
+  const ch = fsChoiceOf(e, store);
+  if (ch === "side") return "side";
+  if (ch === "order") return first && first !== side ? "second pick" : "first pick";
+  return fsTook(side, first);
+}
 // The game before this one in the same series (same day, same two teams).
 // Indexed by day, team pair and game number (rebuilt when the games change), so
 // asking for a game's previous game doesn't scan every stored game each time.
@@ -11228,7 +11276,7 @@ function mhRatePanelHtml(e) {
     const bot = botBetNoteHtml(e);
     if (bot) bets = mine + bot;     // only when the bot bet this game
   } catch (err) {}
-  return (rc ? rc + `<div style="height:10px;"></div>` : "") + (bets ? bets + `<div style="height:10px;"></div>` : "") + (wc ? wc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (() => { try { const h = mhMarksHtml(e); return h ? h + `<div style="height:10px;"></div>` : ""; } catch (err) { return ""; } })() + (ord ? ord + `<div style="height:10px;"></div>` : "") +
+  return (rc ? rc + `<div style="height:10px;"></div>` : "") + (bets ? bets + `<div style="height:10px;"></div>` : "") + (wc ? wc + `<div style="height:10px;"></div>` : "") + mhDraftRowHtml(e) + `<div style="height:10px;"></div>` + (() => { try { const h = mhMarksHtml(e); return h ? h + `<div style="height:10px;"></div>` : ""; } catch (err) { return ""; } })() + (() => { try { const h = mhSwingHtml(e); return h ? h + `<div style="height:10px;"></div>` : ""; } catch (err) { return ""; } })() + (ord ? ord + `<div style="height:10px;"></div>` : "") +
     (fs ? fs + `<div style="height:10px;"></div>` : "") +
     (close ? close + `<div style="height:10px;"></div>` : "") + (mhSoloHtml(e) ? mhSoloHtml(e) + `<div style="height:10px;"></div>` : "") +
     (mhStealHtml(e) ? mhStealHtml(e) + `<div style="height:10px;"></div>` : "") +
@@ -13760,11 +13808,22 @@ function draftSearchCardHtml() {
     const aOpts = [["Blue side", worst(fs.blueFirst, fs.blueSecond)], ["Red side", worst(fs.redFirst, fs.redSecond)], ["First pick", worst(fs.blueFirst, fs.redFirst)], ["Second pick", worst(fs.blueSecond, fs.redSecond)]];
     const bOpts = [["Blue side", 1 - Math.max(fs.redFirst, fs.redSecond)], ["Red side", 1 - Math.max(fs.blueFirst, fs.blueSecond)], ["First pick", 1 - Math.max(fs.redSecond, fs.blueSecond)], ["Second pick", 1 - Math.max(fs.redFirst, fs.blueFirst)]];
     const bestOf = o => o.reduce((a, b) => b[1] > a[1] ? b : a);
+    // The other team's best answer to each choice, as its own chance. When A has
+    // First Selection and takes a pick order, B picks the side; when A takes a
+    // side, B picks the order (and the same the other way round).
+    const bAns = [["first pick", [["blue side", 1 - fs.redFirst], ["red side", 1 - fs.blueFirst]]], ["second pick", [["blue side", 1 - fs.redSecond], ["red side", 1 - fs.blueSecond]]],
+                  ["blue side", [["first pick", 1 - fs.blueSecond], ["second pick", 1 - fs.blueFirst]]], ["red side", [["first pick", 1 - fs.redSecond], ["second pick", 1 - fs.redFirst]]]];
+    const aAns = [["first pick", [["blue side", fs.blueSecond], ["red side", fs.redSecond]]], ["second pick", [["blue side", fs.blueFirst], ["red side", fs.redFirst]]],
+                  ["blue side", [["first pick", fs.redFirst], ["second pick", fs.redSecond]]], ["red side", [["first pick", fs.blueFirst], ["second pick", fs.blueSecond]]]];
+    const answerHtml = (who, them, rows) => `<div class="tiny muted" style="margin:8px 0 3px;">${drEsc(who)}'s best answer (its chance):</div>`
+      + rows.map(([took, o]) => { const b = bestOf(o); return `<div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 0;"><span>${drEsc(them)} takes ${took} → <b>${b[0]}</b></span><b>${pc(b[1])}</b></div>`; }).join("");
     body = `<div style="margin-bottom:8px;">${r.main.steps.map(st => line(st, "win")).join("")}</div>
       <div style="font-size:13px;margin-bottom:10px;">With both teams drafting this way: <b>${drEsc(A)} ${pc(engSig(r.main.z))}</b></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:10px;">
-        <div><div class="tiny muted" style="margin-bottom:3px;">If ${drEsc(A)} has First Selection (its chance, after ${drEsc(B)} answers):</div>${aOpts.map(([l, v]) => opt(l, v)).join("")}<div class="tiny" style="margin-top:3px;">Take: <b>${bestOf(aOpts)[0]}</b></div></div>
-        <div><div class="tiny muted" style="margin-bottom:3px;">If ${drEsc(B)} has First Selection (its chance):</div>${bOpts.map(([l, v]) => opt(l, v)).join("")}<div class="tiny" style="margin-top:3px;">Take: <b>${bestOf(bOpts)[0]}</b></div></div></div>
+        <div><div class="tiny muted" style="margin-bottom:3px;">If ${drEsc(A)} has First Selection (its chance, after ${drEsc(B)} answers):</div>${aOpts.map(([l, v]) => opt(l, v)).join("")}<div class="tiny" style="margin-top:3px;">Take: <b>${bestOf(aOpts)[0]}</b></div>
+          ${answerHtml(B, A, bAns)}</div>
+        <div><div class="tiny muted" style="margin-bottom:3px;">If ${drEsc(B)} has First Selection (its chance):</div>${bOpts.map(([l, v]) => opt(l, v)).join("")}<div class="tiny" style="margin-top:3px;">Take: <b>${bestOf(bOpts)[0]}</b></div>
+          ${answerHtml(A, B, aAns)}</div></div>
       ${r.reads ? `<details><summary style="font-size:12px;cursor:pointer;">Your version: the search on a model of your draft reads (${r.readsN} read${r.readsN === 1 ? "" : "s"} from 2027${r.readsN < 100 ? ", a small sample" : ""})</summary>
           <div style="margin-top:6px;">${r.reads.steps.map(st => line(st, "reads")).join("")}</div>
           <div style="font-size:12.5px;margin-top:6px;">Where it ends, on your scale (\u22122 to +2): <b>${r.reads.z * 2 >= 0 ? drEsc(A) + " +" : drEsc(B) + " +"}${Math.abs(r.reads.z * 2).toFixed(1)}</b></div></details>`
@@ -13964,6 +14023,32 @@ function poolAdd(pools, g) {
     const x = P[i].get(c) || { n: 0, last: "" }; x.n++; if (String(g.date) > x.last) x.last = String(g.date); P[i].set(c, x);
   }
 }
+// The model's marks leave player comfort out: the options at each step are the
+// champions being played in that role across the leagues lately (weighted to
+// the last few months), not the ones that player knows. The draft search keeps
+// the player's own pool.
+const ROLE_HALF_DAYS = 60, MARK_TOP = 12, MARK_OPP = 6;
+function rolePoolAdd(R, g) {
+  if (!g || !g.champs) return;
+  const t = Date.parse(g.date); if (!isFinite(t)) return;
+  for (const side of ["blue", "red"]) for (let i = 0; i < 5; i++) {
+    const c = g.champs[side][i]; if (!c) continue;
+    const m = R[i] || (R[i] = new Map()), x = m.get(c);
+    if (!x) m.set(c, { w: 1, t });
+    else { x.w = x.w * Math.pow(0.5, Math.max(0, t - x.t) / (ROLE_HALF_DAYS * 864e5)) + 1; x.t = Math.max(x.t, t); }
+  }
+}
+function rolePoolOf(R, i, date) {
+  const m = R[i]; if (!m) return [];
+  const key = i + "|" + date;
+  if (R._c && R._c.key === key) return R._c.list;
+  const t = Date.parse(date), cut = t - 400 * 864e5;
+  const list = [...m].filter(([, x]) => x.t >= cut).map(([c, x]) => [c, x.w * Math.pow(0.5, Math.max(0, t - x.t) / (ROLE_HALF_DAYS * 864e5))]).sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  R._c = { key, list };
+  return list;
+}
+// Options for one slot: the role's (for marks) or the player's (for the search).
+function engOptions(ctx, side, i) { return ctx.roles ? rolePoolOf(ctx.roles, i, ctx.date) : poolOf(ctx.pools, ctx.players[side][i], i, ctx.date); }
 function poolOf(pools, pl, i, date) {
   const P = pools.get(pl); if (!P) return [];
   const cut = new Date(Date.parse(date) - POOL_DAYS * 864e5).toISOString().slice(0, 10);
@@ -13975,7 +14060,7 @@ function engPickZ(ctx, st, side, i, c) {
   const ch = st.champs, o = engOpp(side);
   let z = ctx.E.addZ(ch, side, i, c);
   if (!ch[o][i]) {
-    const opts = poolOf(ctx.pools, ctx.players[o][i], i, ctx.date).filter(x => !st.out.has(x) && x !== c).slice(0, ENG_OPP);
+    const opts = engOptions(ctx, o, i).filter(x => !st.out.has(x) && x !== c).slice(0, ctx.opp || ENG_OPP);
     if (opts.length) {
       ch[side][i] = c;
       let w = null;
@@ -13991,7 +14076,7 @@ function engCands(ctx, st, side, extra) {
   const out = [];
   for (let i = 0; i < 5; i++) {
     if (st.champs[side][i]) continue;
-    for (const c of poolOf(ctx.pools, ctx.players[side][i], i, ctx.date).filter(c => !st.out.has(c)).slice(0, ENG_TOP)) out.push({ i, c });
+    for (const c of engOptions(ctx, side, i).filter(c => !st.out.has(c)).slice(0, ctx.top || ENG_TOP)) out.push({ i, c });
   }
   if (extra && !out.some(x => x.i === extra.i && x.c === extra.c)) out.push({ ...extra });
   if (extra) for (const x of out) if (x.i === extra.i && x.c === extra.c) x.keep = true;
@@ -14048,7 +14133,8 @@ function engName(k) {
 // Kept in this device's own database (not the small browser storage the app
 // shares with your settings); the old browser-storage copy moves over once.
 const ENGINE_MARKS_KEY = "draftlogger_engine_marks_v1";
-const ENGINE_VER = "3";
+const ENGINE_VER = "5";   // 4: options by role, not player comfort; bans can earn !!  5: every step's plus/minus kept
+const EM_RARE_MIN = 2000;
 let _emStore = null, _emTimer = null, _emLoad = null;
 function emDb() {
   return new Promise((res, rej) => { const r = indexedDB.open("DraftLoggerEngine", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
@@ -14076,7 +14162,11 @@ setTimeout(() => { try { emLoad(); } catch (e) {} }, 0);
 //   ?!  5+ points lost and in the worst 5% of picks and bans it has judged
 //   ?   10+ points and the worst 2%      ??  15+ points and the worst 0.5%
 //   !   the best option by 5+ points, in the top 2% of such margins
-//   !!  by 10+ points, in the top 0.5% (picks only)
+//   !!  by 10+ points, in the top 0.5%: a pick, or a ban that took away the
+//       champion their draft needed most
+// The two 0.5% marks (?? and !!) wait until the model has judged 2,000 picks
+// and bans (about a hundred games): before that, the rarest 0.5% is a handful
+// of calls, and ? and ! are as far as it goes.
 let _emCut = null;
 function emCuts() {
   const st = emStore();
@@ -14093,8 +14183,9 @@ function engineMarksOf(id) {
   const C = emCuts(), out = {};
   for (const [k, v] of Object.entries(x.m)) {
     const [loss, gap, best, alt, kind] = v;
-    const mk = loss >= Math.max(15, C.l995) ? "??" : loss >= Math.max(10, C.l98) ? "?" : loss >= Math.max(5, C.l95) ? "?!"
-      : best && kind === "pick" && gap >= Math.max(10, C.g995) ? "!!" : best && gap >= Math.max(5, C.g98) ? "!" : null;
+    const rare = C.n >= EM_RARE_MIN;
+    const mk = rare && loss >= Math.max(15, C.l995) ? "??" : loss >= Math.max(10, C.l98) ? "?" : loss >= Math.max(5, C.l95) ? "?!"
+      : rare && best && gap >= Math.max(10, C.g995) ? "!!" : best && gap >= Math.max(5, C.g98) ? "!" : null;
     if (mk) out[k] = [mk, loss, alt, gap, kind];
   }
   return out;
@@ -14186,7 +14277,7 @@ function engineMarksAfterRun() {
       if (emFull(o) && (!st.m[g.id] || st.m[g.id].h !== emSig(o))) todo.add(g.id);
     }
     if (!todo.size && !needPre.size) return;
-    const model = new LAB_EXTRA.DraftPairs({ from }), pools = new Map();
+    const model = new LAB_EXTRA.DraftPairs({ from }), roles = [];
     for (const g of games) {
       if (needPre.has(g.id)) {
         // The model's chance before the draft (players only), for the side whose
@@ -14199,16 +14290,16 @@ function engineMarksAfterRun() {
       }
       if (todo.has(g.id)) {
         const e = byId.get(g.id), o = draftOrderOf(e);
-        try { const r = engineMarksFor(e, g, model, pools, o); if (r) { st.m[g.id] = { h: emSig(o), ...r }; st.ver = (st.ver || 0) + 1; } } catch (err) {}
+        try { const r = engineMarksFor(e, g, model, roles, o); if (r) { st.m[g.id] = { h: emSig(o), ...r }; st.ver = (st.ver || 0) + 1; } } catch (err) {}
       }
-      poolAdd(pools, g);
+      rolePoolAdd(roles, g);
       model.learn(g, model.predict(g));
       await breathe(25);
     }
     emSave();
   })().finally(() => { _emJob = null; });
 }
-function engineMarksFor(e, g, model, pools, o) {
+function engineMarksFor(e, g, model, roles, o) {
   const K = LAB.champKey;
   const aB = (e.champions?.blue || []).map(K), aR = (e.champions?.red || []).map(K);
   const same = aB.every((c, i) => c === g.champs.blue[i]) && aR.every((c, i) => c === g.champs.red[i]);
@@ -14221,47 +14312,61 @@ function engineMarksFor(e, g, model, pools, o) {
   lists[L("blue")] = { pick: (o.bp || []).map(c => c ? K(c) : null), ban: (o.bb || []).map(c => c ? K(c) : null) };
   lists[L("red")] = { pick: (o.rp || []).map(c => c ? K(c) : null), ban: (o.rb || []).map(c => c ? K(c) : null) };
   const F = L(o.f), cnt = { F: { pick: 0, ban: 0 }, S: { pick: 0, ban: 0 } };
-  const ctx = { E: { addZ: (ch, sd, i, c) => model.addZ(ch, sd, i, c) }, pools, players: { blue: g.blue, red: g.red }, date: g.date };
+  const ctx = { E: { addZ: (ch, sd, i, c) => model.addZ(ch, sd, i, c) }, roles, top: MARK_TOP, opp: MARK_OPP, players: { blue: g.blue, red: g.red }, date: g.date };
   const st = { champs: { blue: [null, null, null, null, null], red: [null, null, null, null, null] }, out: new Set(), z: engLogit(model.base.predict(g)) };
   const out = {};
   // Every pick and ban's cost (and, when it was the best, its margin) goes into
   // two short strings in half-point steps, for the grading cut-offs; the ones
   // past Lichess's lines are kept with their details for grading when shown.
   let q = "", gq = "";
+  // Every step's plus/minus for the side making it, kept for "Pick by pick":
+  // [step, side, kind, champion, swing, cost against the best option, the best option].
+  const steps = [], z0 = st.z, pct = v => Math.round(v * 1000) / 10;
   const bin = x => Math.max(0, Math.min(35, Math.round(x * 200))).toString(36);
   const keep = (k, loss, gap, isBest, alt, kind) => {
     q += bin(loss); if (isBest) gq += bin(gap);
     if (loss >= 0.05 || (isBest && gap >= 0.05)) out[k] = [+(loss * 100).toFixed(1), +(gap * 100).toFixed(1), isBest ? 1 : 0, alt, kind];
   };
+  let k = -1;
   for (const [T, kind] of DRAFT_SEQ) {
+    k++;
     const side = T === "F" ? F : engOpp(F), c = lists[side][kind][cnt[T][kind]++];
-    if (!c) continue;
+    const sc = L(side) === "blue" ? "b" : "r";   // the side as the app shows it
+    if (!c) { steps.push([k, sc, kind === "pick" ? "p" : "x", null, null, null, null]); continue; }
     if (kind === "pick") {
       const i = g.champs[side].indexOf(c); if (i < 0) return null;
       const cands = engCands(ctx, st, side, { i, c }), act = cands.find(x => x.i === i && x.c === c), best = cands[0];
+      let loss = null, alt = null;
       if (cands.length >= 2 && act) {
         const sz = side === "blue" ? st.z : -st.z, P = v => engSig(sz + v);
-        const second = cands.find(x => x !== best), loss = P(best.v) - P(act.v), gap = P(best.v) - P(second.v);
+        const second = cands.find(x => x !== best), gap = P(best.v) - P(second.v);
+        loss = P(best.v) - P(act.v); alt = act === best ? null : engName(best.c);
         keep(appKey.get(c) || c, loss, gap, act === best, engName((act === best ? second : best).c), "pick");
       }
+      const before = side === "blue" ? engSig(st.z) : 1 - engSig(st.z);
       engApply(ctx, st, side, "pick", { i, c });
+      const after = side === "blue" ? engSig(st.z) : 1 - engSig(st.z);
+      steps.push([k, sc, "p", appKey.get(c) || c, pct(after - before), loss == null ? null : pct(loss), alt]);
     } else {
       const opp = engOpp(side), cands = engCands(ctx, st, opp);
+      let took = null, loss = null, alt = null;
       if (cands.length >= 2) {
         const oz = opp === "blue" ? st.z : -st.z, P = v => engSig(oz + v), top = cands[0];
         const without = x => { const y = cands.find(q => q.c !== x); return y ? y.v : top.v; };
         const val = x => P(top.v) - P(without(x)), bestVal = val(top.c), actVal = cands.some(y => y.c === c) ? val(c) : 0;
+        took = actVal; loss = bestVal - actVal; alt = c === top.c ? null : engName(top.c);
         keep(appKey.get(c) || c, bestVal - actVal, bestVal, c === top.c, engName(top.c), "ban");
       }
       st.out.add(c);
+      steps.push([k, sc, "x", appKey.get(c) || c, took == null ? null : pct(took), loss == null ? null : pct(loss), alt]);
     }
   }
-  return { m: out, q, g: gq };
+  return { m: out, q, g: gq, s: steps, z0: Math.round((swapped ? -z0 : z0) * 1000) / 1000, zf: Math.round((swapped ? -st.z : st.z) * 1000) / 1000 };
 }
 function engineMarkTitle(k, v) {
   const d = MARK_BY[v[0]]; if (!d) return "";
   return v[4] === "ban"
-    ? (v[1] > 0 ? `Model: ${v[0]} ${d.name}. ${v[2]} was the bigger threat to ban (${v[1]} points).` : `Model: ${v[0]} ${d.name}. Took away their best option (${v[3]} points).`)
+    ? (v[1] > 0 ? `Model: ${v[0]} ${d.name}. ${v[2]} was the bigger threat to ban (${v[1]} points).` : `Model: ${v[0]} ${d.name}. Banned what their draft needed most: ${v[3]} points over their next-best option.`)
     : (v[1] > 0 ? `Model: ${v[0]} ${d.name}. Cost ${v[1]} points; ${v[2]} was better.` : `Model: ${v[0]} ${d.name}. Best option by ${v[3]} points over ${v[2]}.`);
 }
 
@@ -14369,6 +14474,44 @@ function markCardData(e) {
   });
 }
 function mkBadge(m, cls) { const d = MARK_BY[m]; return d ? `<b class="${cls}" style="background:${d.col};" title="${d.name}: ${d.def}">${m}</b>` : ""; }
+// ── Pick by pick ─────────────────────────────────────────────────────────────
+// The model's plus/minus for every pick and ban, kept apart from the marks: a
+// pick's swing is how much it moved its own side's chance (matchups and pairs
+// count for whoever completes them, so a counterpick gets the lane); a ban's is
+// how much it took away from the other side's best option. Beside it, what the
+// best option would have been worth when it wasn't the one taken. It's the
+// model as it stood before the game, with the champions played in each role
+// lately as the options (no player comfort).
+function mhSwingHtml(e) {
+  const x = emStore().m[e.id];
+  if (!x || !x.s || !x.s.length) return "";
+  const pc = v => Math.round(v * 100) + "%", sig = z => 1 / (1 + Math.exp(-z));
+  const team = sc => drEsc(sc === "b" ? e.blueTeam : e.redTeam), col = sc => sc === "b" ? "var(--blue)" : "var(--red)";
+  const sgn = v => (v >= 0 ? "+" : "\u2212") + Math.abs(v).toFixed(1);
+  // Blue's chance after each step, for the line.
+  const line = [sig(x.z0)]; let pb = line[0];
+  for (const st of x.s) { if (st[2] === "p" && st[4] != null) pb += (st[1] === "b" ? 1 : -1) * st[4] / 100; line.push(pb); }
+  // Scaled to the draft's own range (at least 40 to 60%), so a few points show.
+  const lo = Math.min(0.4, ...line) - 0.01, hi = Math.max(0.6, ...line) + 0.01;
+  const W = 300, H = 54, X = i => 4 + i * (W - 8) / (line.length - 1), Y = v => H - 4 - ((v - lo) / (hi - lo)) * (H - 8);
+  const path = line.map((v, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join("");
+  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;height:${H}px;display:block;margin:4px 0 6px;"><line x1="4" x2="${W - 4}" y1="${Y(0.5)}" y2="${Y(0.5)}" stroke="var(--border)" stroke-dasharray="3 3"/><text x="${W - 4}" y="${Y(0.5) - 3}" text-anchor="end" font-size="9" fill="var(--muted)">50%</text><path d="${path}" fill="none" stroke="var(--blue)" stroke-width="2"/>${line.map((v, i) => i && x.s[i - 1] && x.s[i - 1][2] === "p" ? `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.2" fill="${x.s[i - 1][1] === "b" ? "var(--blue)" : "var(--red)"}"/>` : "").join("")}</svg>`;
+  const rows = x.s.map(st => {
+    const [k, sc, kind, c, sw, loss, alt] = st, lab = kind === "p" ? "pick" : "ban";
+    if (!c) return `<div class="sw-row" style="opacity:.45;"><span class="sw-k">${k + 1}</span><span style="color:${col(sc)};">${team(sc)}</span><span>${lab}</span><span>skipped</span><span></span><span></span></div>`;
+    const best = alt && loss != null && loss >= 0.5 ? `<span class="muted">best: ${drEsc(alt)} (${sgn(-loss)} vs it)</span>` : (!alt && loss != null ? `<span style="color:var(--green);">the best option</span>` : "");
+    return `<div class="sw-row"><span class="sw-k">${k + 1}</span><span style="color:${col(sc)};">${team(sc)}</span><span>${lab}</span><b>${drEsc(champDisplay(c))}</b>
+      <span style="text-align:right;font-weight:700;color:${sw == null ? "var(--muted)" : sw >= 0 ? "var(--green)" : "var(--red)"};" title="${kind === "p" ? "how much this pick moved its side's chance" : "how much this ban took away from the other side's best option"}">${sw == null ? "" : sgn(sw)}</span><span style="font-size:10.5px;">${best}</span></div>`;
+  }).join("");
+  const z0 = sig(x.z0), zf = x.zf != null ? sig(x.zf) : line[line.length - 1];
+  return `<details class="card" style="padding:10px 12px;"${_swOpen.has(e.id) ? " open" : ""} ontoggle="if (this.open) _swOpen.add('${mhJsId(e.id)}'); else _swOpen.delete('${mhJsId(e.id)}')">
+    <summary style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.04em;cursor:pointer;">PICK BY PICK \u00B7 the model's plus/minus</summary>
+    <div style="font-size:11.5px;margin-top:6px;">${drEsc(e.blueTeam)} ${pc(z0)} before the draft \u2192 ${pc(zf)} after it</div>${svg}
+    <div class="sw-list">${rows}</div>
+    <div class="tiny muted" style="margin-top:6px;line-height:1.5;">Points of win chance for the side making the move. A pick: how much it moved its side's chance (a lane matchup or a pair counts for whoever completes it, so a counterpick gets the lane). A ban: how much it took away from the other side's best option. "Best": what the best option was worth against it, when it wasn't the one taken. The model as it stood before this game; the options are the champions played in each role lately, not each player's pool.</div>
+  </details>`;
+}
+const _swOpen = new Set();
 function mhMarksHtml(e) {
   if (!(e.champions?.blue || []).filter(Boolean).length) return "";
   const id = mhJsId(e.id), marks = marksOf(e.id), sides = markCardData(e), em = engineMarksOf(e.id);
@@ -14413,7 +14556,7 @@ function mhEngineLineHtml(e, em, marks) {
   if (!o) return `<div style="font-size:10.5px;color:var(--muted);margin-top:5px;">Model marks need the pick order: enter it below and they appear here (${sample}).</div>`;
   const list = Object.entries(em);
   const both = Object.keys(marks).filter(k => em[k]), agree = both.filter(k => marks[k].m.startsWith("?") === em[k][0].startsWith("?"));
-  return `<div style="font-size:11px;margin-top:6px;line-height:1.55;"><span style="color:var(--muted);" title="Each pick is compared with the best option the side had at that moment, judged by the model as it stood before the game. It needs Lichess's line in win chance (5 points for ?!, 10 for ?, 15 for ??) and to be among the rarest of all its calls (worst 5%, 2%, 0.5%), because the best of many noisy options always looks better than it is.">Model (outlined badges, matchups and synergy, ${sample}; only its rarest calls):</span> ${list.length
+  return `<div style="font-size:11px;margin-top:6px;line-height:1.55;"><span style="color:var(--muted);" title="Each pick is compared with the best option the side had at that moment (the champions being played in that role lately, whoever the player is), judged by the model as it stood before the game. Each ban: how much it took away from their best option. It needs Lichess's line in win chance (5 points for ?!, 10 for ?, 15 for ??; best by 5 for !, 10 for !!) and to be among the rarest of all its calls (worst 5%, 2%, 0.5%; top 2%, 0.5%), because the best of many noisy options always looks better than it is. ?? and !! wait until it has judged 2,000 picks and bans.">Model (outlined badges, matchups and synergy, ${sample}; only its rarest calls):</span> ${list.length
       ? list.map(([k, v]) => `<b>${drEsc(champDisplay(k))}</b> <b style="color:${MARK_BY[v[0]].col};">${v[0]}</b> <span class="muted">${v[1] > 0 ? `${v[4] === "ban" ? "" : "cost "}${v[1]} pts, ${drEsc(v[2])} ${v[4] === "ban" ? "was the bigger threat" : "was better"}` : `best by ${v[3]} pts`}</span>`).join(" \u00B7 ")
       : `<span class="muted">nothing it rates as a clear mistake or standout.</span>`}${both.length ? ` <span class="muted">\u00B7 you both marked ${both.length}, same direction on ${agree.length}.</span>` : ""}</div>`;
 }
@@ -14762,6 +14905,42 @@ function editTaps(id, fn) {
   const s = JSON.parse(JSON.stringify(loadTaps())), g = s[id] || { lane: [null, null, null, null, null], kda: { blue: [], red: [] } };
   fn(g); s[id] = g;
   localStorage.setItem(TAP_KEY, JSON.stringify(s)); try { requestSync(); } catch (e) {}
+}
+// Lane leads at 15 for the Model Lab's lane-form model (2027 games on), by
+// team: d[i] is the blue team's lane gold minus the red team's in role i
+// (top, jungle, mid, bot, support). From the recorder's stat line when it has
+// the game, with each lane's champions; otherwise your lane taps (1 = the blue
+// team ahead, -1 = the red team, 0 = even). bi/ri say which of the game's
+// players played that role, matched by name, so a lineup stored out of role
+// order still credits the right player. `swapped` = the Lab moved this game's
+// players onto the other team (they were filed on the wrong side).
+function labLaneData(e, swapped) {
+  if (!e || String(e.date || "") < draftSeasonFrom()) return null;
+  const PB = (swapped ? e.players?.red : e.players?.blue) || [], PR = (swapped ? e.players?.blue : e.players?.red) || [];
+  if (PB.length !== 5 || PR.length !== 5) return null;
+  const rid = gameRiotId(e), l = rid && _statLines ? _statLines.get(String(rid)) : null;
+  if (l && Array.isArray(l.players) && l.players.length === 10 && l.players.every(p => p)) {
+    const P = l.players;
+    const kb = PB.map(n => statKey(n, e.blueTeam)), kr = PR.map(n => statKey(n, e.redTeam));
+    const lk = P.map((p, i) => statKey(p.name, i < 5 ? l.blue : l.red));
+    let same = 0, cross = 0;
+    for (let i = 0; i < 5; i++) { if (kb.includes(lk[i])) same++; if (kr.includes(lk[i])) cross++; if (kr.includes(lk[i + 5])) same++; if (kb.includes(lk[i + 5])) cross++; }
+    const flip = cross > same || (cross === same && l.blue !== e.blueTeam && l.red === e.blueTeam);
+    const d = [], bc = [], rc = [], bi = [], ri = [];
+    for (let i = 0; i < 5; i++) {
+      const a = P[flip ? i + 5 : i], b = P[flip ? i : i + 5];
+      d.push(a.at15 && b.at15 && a.at15[0] != null && b.at15[0] != null ? a.at15[0] - b.at15[0] : null);
+      bc.push(a.champ ? LAB.champKey(a.champ) : null); rc.push(b.champ ? LAB.champKey(b.champ) : null);
+      const ja = kb.indexOf(lk[flip ? i + 5 : i]), jb = kr.indexOf(lk[flip ? i : i + 5]);
+      bi.push(ja >= 0 ? ja : i); ri.push(jb >= 0 ? jb : i);
+    }
+    return d.some(x => x != null) ? { src: "rec", d, bc, rc, bi, ri } : null;
+  }
+  const t = loadTaps()[e.id];
+  if (t && Array.isArray(t.lane) && t.lane.some(v => v === 1 || v === -1 || v === 0)) {
+    return { src: "tap", d: [0, 1, 2, 3, 4].map(i => (t.lane[i] === 1 || t.lane[i] === -1 || t.lane[i] === 0) ? t.lane[i] : null) };
+  }
+  return null;
 }
 function mhTapLane(id, i, v) { editTaps(id, g => { g.lane[i] = g.lane[i] === v ? null : v; }); mhRepaint(id); }
 function mhTapKda(id, side, i, j, v) {
@@ -15931,8 +16110,8 @@ function updateColTitles() {
   // Market odds labels
   const mbl = document.getElementById("mkt-blue-label");
   const mrl = document.getElementById("mkt-red-label");
-  if (mbl) mbl.innerHTML = (blue||"Blue") + " side odds <span style='font-weight:400;color:var(--muted);'>(optional)</span>";
-  if (mrl) mrl.innerHTML = (red ||"Red")  + " side odds <span style='font-weight:400;color:var(--muted);'>(optional)</span>";
+  if (mbl) mbl.textContent = (blue || "Blue") + " odds";
+  if (mrl) mrl.textContent = (red || "Red") + " odds";
   refreshBetSelects();
   updateDraftRatingIndicator();
   updateStandingsIndicator();
@@ -16177,7 +16356,7 @@ function renderValueBetSizing() {
 
   // The Model Lab's number, same as the market comparison.
   let modelBluePct = null;
-  try { if (window.labApi && labApi.ready()) { const lp = labApi.gamePick(labFormInput()); if (lp && lp.main && lp.main.p != null) modelBluePct = Math.round(lp.main.p * 100); } } catch(e) {}
+  try { if (window.labApi && labApi.ready()) { const v = labCallBlue(labApi.gamePick(labFormInput())); if (v != null) modelBluePct = Math.round(v * 100); } } catch(e) {}
   const betOn        = document.getElementById("bet-team-on")?.value;
   const betOdds      = parseFloat(document.getElementById("bet-odds")?.value);
   const blueTeam     = document.getElementById("blue-team")?.value.trim();
@@ -22148,7 +22327,7 @@ function skData(year) {
     const judge = pre != null && post != null && Math.abs(post - pre) >= DR_JUDGE_MIN ? (post > pre ? "blue" : "red") : null;
     const o = draftOrderOf(e);
     let fsSide = null, took = null;
-    try { const c = fsChooserOf(e, fsStore); if (c) { fsSide = c.side; took = fsTook(c.side, o && o.f) || (fsChoiceOf(e, fsc) === "order" ? "first pick" : fsChoiceOf(e, fsc) === "side" ? "side" : null); } } catch (err) {}
+    try { const c = fsChooserOf(e, fsStore); if (c) { fsSide = c.side; took = fsTookOf(e, c.side, o && o.f, fsc); } } catch (err) {}
     const bk = teamKey(e.blueTeam), rk = teamKey(e.redTeam);
     let hb = null, hr = null; try { hb = teamHomeLeagueAll(e.blueTeam); hr = teamHomeLeagueAll(e.redTeam); } catch (err) {}
     G.push({ e, date: String(e.date).slice(0, 10), bk, rk, win: e.actualWinner, pre, src: { you: you.get(e.id) || null, judge },
@@ -22287,9 +22466,21 @@ function skHtml(year) {
   h += sec("First pick or second pick?", "Games with the pick order recorded: how often the side picking first won the draft. Above 50% favours taking first pick with First Selection; below favours the side.",
     two(R => R.order ? `<div style="font-size:12px;">First pick won the draft <b>${pc(R.order.first / R.order.n)}</b> of ${R.order.n} <span style="color:var(--muted);">(second pick ${pc(1 - R.order.first / R.order.n)})</span></div>` : few)
     + (() => { const ch = G.filter(g => g.fsSide && g.took); if (ch.length < 1) return "";
-        const by = t => { const x = ch.filter(g => t === "first pick" ? g.took === "first pick" : g.took === "side" && (t === "blue" ? g.fsSide === "blue" : g.fsSide === "red"));
+        const by = t => { const x = ch.filter(g => t === "first pick" || t === "second pick" ? g.took === t : g.took === "side" && (t === "blue" ? g.fsSide === "blue" : g.fsSide === "red"));
           const w = x.filter(g => g.win === g.fsSide).length, e = x.reduce((a, g) => a + (g.pre == null ? 0.5 : g.fsSide === "blue" ? g.pre : 1 - g.pre), 0); return [x.length, w, e]; };
-        return `<div style="font-size:12px;line-height:1.7;margin-top:6px;">With First Selection (${ch.length} games): ${[["first pick", "took first pick"], ["blue", "took blue side"], ["red", "took red side"]].map(([t, l]) => { const [n, w, e] = by(t); return n ? `${l} ${n}× (won ${w}, ${sg(w - e)} vs expected)` : ""; }).filter(Boolean).join(" · ")}</div>`; })());
+        // The team answering: after a pick order it chose the side (the one it
+        // played); after a side it chose the pick order (from the recorded order).
+        const ans = (took, fsSide, pick) => { const x = ch.filter(g => (took === "side" ? g.took === "side" && g.fsSide === fsSide : g.took === took)
+            && (took === "side" ? g.fo && (g.fo === g.fsSide ? "second" : "first") === pick : (g.fsSide === "blue" ? "red" : "blue") === pick));
+          const w = x.filter(g => g.win !== g.fsSide).length, e = x.reduce((a, g) => a + (g.pre == null ? 0.5 : g.fsSide === "blue" ? 1 - g.pre : g.pre), 0); return [x.length, w, e]; };
+        const ansLine = (label, took, fsSide, opts) => { const parts = opts.map(([pk, l]) => { const [n, w, e] = ans(took, fsSide, pk); return n ? `${l} ${n}× (won ${w}, ${sg(w - e)})` : ""; }).filter(Boolean);
+          return parts.length ? `<br>${label}: ${parts.join(" · ")}` : ""; };
+        const answers = ansLine("they took first pick", "first pick", null, [["blue", "took blue side"], ["red", "took red side"]])
+          + ansLine("they took second pick", "second pick", null, [["blue", "took blue side"], ["red", "took red side"]])
+          + ansLine("they took blue side", "side", "blue", [["first", "picked first"], ["second", "picked second"]])
+          + ansLine("they took red side", "side", "red", [["first", "picked first"], ["second", "picked second"]]);
+        return `<div style="font-size:12px;line-height:1.7;margin-top:6px;">With First Selection (${ch.length} games): ${[["first pick", "took first pick"], ["second pick", "took second pick"], ["blue", "took blue side"], ["red", "took red side"]].map(([t, l]) => { const [n, w, e] = by(t); return n ? `${l} ${n}× (won ${w}, ${sg(w - e)} vs expected)` : ""; }).filter(Boolean).join(" · ")}</div>`
+          + (answers ? `<div style="font-size:12px;line-height:1.7;margin-top:4px;"><span style="color:var(--muted);">The team answering, wins against expected</span>${answers}</div>` : ""); })());
   h += sec("West vs East", "Games between a Western team (LEC, LCS/LTA, CBLOL) and an Eastern one (LCK, LPL, LCP), by home league: how often the West won the draft, and whether winning it turned into wins against what the player model expected.",
     two(R => R.westEast ? `<div style="font-size:12px;line-height:1.7;">West won the draft ${R.westEast.westDraft} of ${R.westEast.n} (${pc(R.westEast.westDraft / R.westEast.n)})${R.westEast.westDraft ? `<br>…and then won ${R.westEast.westDraftWon} of ${R.westEast.westDraft} (${sg(R.westEast.westDraftWon - R.westEast.westDraftExp)} vs expected)` : ""}</div>` : few));
   h += sec("Game 1 against later games", "Whether the drafts that win line up with the pre-draft favourite more in Game 1 (prep) than later in a series, and each team's record by game number against expected (is the prep all in Game 1?).",
@@ -23718,12 +23909,12 @@ function scoutReportData(k, since) {
     blue: rec(games.filter(e => sideOf(e) === "blue")), red: rec(games.filter(e => sideOf(e) === "red")),
     g1: rec(games.filter(e => (Number(e.gameNumber) || 1) === 1)), gN: rec(games.filter(e => (Number(e.gameNumber) || 1) > 1)) };
   // First Selection: in the games where this team had it, what it took.
-  const fs = { n: 0, firstPick: 0, sideBlue: 0, sideRed: 0, unknown: 0, w: 0 };
+  const fs = { n: 0, firstPick: 0, secondPick: 0, sideBlue: 0, sideRed: 0, unknown: 0, w: 0 };
   for (const e of games) {
     const c = fsChooserOf(e); if (!c || c.side !== sideOf(e)) continue;
     fs.n++; if (e.actualWinner === sideOf(e)) fs.w++;
-    const o = draftOrderOf(e), took = fsTook(c.side, o && o.f) || (fsChoiceOf(e) === "order" ? "first pick" : fsChoiceOf(e) === "side" ? "side" : null);
-    if (took === "first pick") fs.firstPick++; else if (took === "side") { if (sideOf(e) === "blue") fs.sideBlue++; else fs.sideRed++; } else fs.unknown++;
+    const o = draftOrderOf(e), took = fsTookOf(e, c.side, o && o.f);
+    if (took === "first pick") fs.firstPick++; else if (took === "second pick") fs.secondPick++; else if (took === "side") { if (sideOf(e) === "blue") fs.sideBlue++; else fs.sideRed++; } else fs.unknown++;
   }
   D.fs = fs;
   // Picks, first picks and bans.
@@ -23794,7 +23985,7 @@ function scoutReportText(D) {
   const L = [];
   L.push(`${D.name} scouting report · ${D.games} games, ${D.from} to ${D.to} · ${D.leagues.join(", ")}`);
   L.push(`Record ${r(D.all)} · blue ${r(D.blue)} · red ${r(D.red)} · game 1s ${r(D.g1)} · later games ${r(D.gN)}`);
-  if (D.fs.n) L.push(`First Selection (${D.fs.n} games): took first pick ${D.fs.firstPick}, took blue side ${D.fs.sideBlue}, took red side ${D.fs.sideRed}${D.fs.unknown ? `, not recorded ${D.fs.unknown}` : ""}; won ${D.fs.w}.`);
+  if (D.fs.n) L.push(`First Selection (${D.fs.n} games): took first pick ${D.fs.firstPick}${D.fs.secondPick ? `, took second pick ${D.fs.secondPick}` : ""}, took blue side ${D.fs.sideBlue}, took red side ${D.fs.sideRed}${D.fs.unknown ? `, not recorded ${D.fs.unknown}` : ""}; won ${D.fs.w}.`);
   L.push(`Most picked: ${D.picks.map(x => `${x.c} ${x.w}-${x.t - x.w}`).join(", ")}`);
   if (D.first.length) L.push(`Their first pick (${D.orderGames} games with pick order): ${D.first.map(x => `${x.c} ${x.t}`).join(", ")}`);
   if (D.bans.length) L.push(`Bans (${D.banGames} games): ${D.bans.map(x => `${x.c} ${x.t}`).join(", ")}`);
@@ -23824,7 +24015,7 @@ function scoutReportHtml(D) {
     <h1>${esc(D.name)}</h1><div class="m">Scouting report · ${D.games} games, ${D.from} to ${D.to} · ${esc(D.leagues.join(", "))}</div>
     <h2>Record and sides</h2>
     <div class="grid"><div class="k"><div>Overall</div>${r(D.all)}</div><div class="k"><div>Blue side</div>${r(D.blue)}</div><div class="k"><div>Red side</div>${r(D.red)}</div><div class="k"><div>Game 1s / later</div>${r(D.g1)} / ${r(D.gN)}</div></div>
-    ${D.fs.n ? `<p>With First Selection (${D.fs.n} games, won ${D.fs.w}): took first pick <b>${D.fs.firstPick}</b>, took blue side <b>${D.fs.sideBlue}</b>, took red side <b>${D.fs.sideRed}</b>${D.fs.unknown ? `, not recorded ${D.fs.unknown}` : ""}.</p>` : `<p class="m">No First Selection choices recorded for this team.</p>`}
+    ${D.fs.n ? `<p>With First Selection (${D.fs.n} games, won ${D.fs.w}): took first pick <b>${D.fs.firstPick}</b>${D.fs.secondPick ? `, took second pick <b>${D.fs.secondPick}</b>` : ""}, took blue side <b>${D.fs.sideBlue}</b>, took red side <b>${D.fs.sideRed}</b>${D.fs.unknown ? `, not recorded ${D.fs.unknown}` : ""}.</p>` : `<p class="m">No First Selection choices recorded for this team.</p>`}
     <h2>Priority picks and bans</h2>
     <p><b>Most picked</b> (wins-losses): ${chips(D.picks)}</p>
     ${D.first.length ? `<p><b>Their first pick</b> (${D.orderGames} games with pick order): ${D.first.map(x => `<span class="ch">${esc(x.c)} <b>${x.t}</b></span>`).join(" ")}</p>` : ""}
@@ -27771,6 +27962,7 @@ function setLogMode(mode) {
   const saveBtn = document.getElementById("save-btn");
   if (saveBtn) saveBtn.textContent = mode === "vod" ? "Save VOD review" : "Save prediction";
   if (mode === "vod" && !vodScheduleCache.length) loadVodSchedule();
+  try { renderCallCard(); } catch (e) {}
 }
 
 function setVodResult(side) {
@@ -30012,6 +30204,7 @@ function applyBlindMode() {
   if (wrap) wrap.style.overflow = on ? "hidden" : "";
   const mk = document.getElementById("model-market-compare");
   if (mk) { mk.style.height = on ? "0" : ""; mk.style.overflow = on ? "hidden" : ""; }
+  try { renderCallCard(); } catch (e) {}
 }
 
 // runPredictionModel is bound to oninput on the odds fields, so it fired once
@@ -30022,6 +30215,15 @@ function applyBlindMode() {
 // The lab's call for the game on the form: player ratings for the lineups (from
 // the live feed when the game came from a live card, otherwise each team's
 // latest five), then the draft models once ten champions are in.
+// The Model card's number for blue: after the draft once all ten picks are in
+// (the draft judge, the number the bot bets on), before it otherwise. Bet
+// sizing and the market comparison use this one too, so they never size a
+// bet off a different chance than the card shows.
+function labCallBlue(lp) {
+  if (!lp || !lp.main || lp.main.p == null) return null;
+  const jm = lp.hasDraft && lp.judge ? lp.models.find(m => m.id === lp.judge.id && m.p != null) : null;
+  return jm ? jm.p : lp.main.p;
+}
 function labFormInput() {
   const v = id => ((document.getElementById(id) || {}).value || "").trim();
   return { blueTeam: v("blue-team"), redTeam: v("red-team"), league: v("league"),
@@ -30048,7 +30250,62 @@ function onLabUpdated() {
   if (a && a.id === "screen-teams") { try { renderTeamRatings(); } catch(e) {} }
   if (a && a.id === "screen-rosters") { try { renderRosters(); } catch(e) {} }
 }
+// ── Model card (Log Game) ────────────────────────────────────────────────────
+// What you need to bet, at the top: the Model Lab's chance (before the draft,
+// then after it once all ten picks are in, the same two the bot and the Discord
+// cards use), the market's odds, the edge, and the odds worth taking on each
+// side. Every other model, the reasons and the bet sizing are folded below it.
+function renderCallCard() {
+  const card = document.getElementById("call-card"), el = document.getElementById("call-body"), ed = document.getElementById("call-edge");
+  if (!card || !el) return;
+  if (logMode === "vod") { card.style.display = "none"; return; }
+  card.style.display = "";
+  const inp = labFormInput(), B = inp.blueTeam, Rd = inp.redTeam, esc = drEsc, pc = x => Math.round(x * 100) + "%";
+  const ob = parseFloat((document.getElementById("mkt-blue-odds") || {}).value), orr = parseFloat((document.getElementById("mkt-red-odds") || {}).value);
+  const mk = ob > 1 && orr > 1 ? (1 / ob) / (1 / ob + 1 / orr) : null;
+  if (!B || !Rd) { el.innerHTML = `<div style="font-size:12px;color:var(--muted);line-height:1.6;">Open a live game (or type the teams): the model's chance, the market's and your edge show here, and move with every pick you tap.</div>`; if (ed) ed.innerHTML = ""; return; }
+  const blind = blindMode();
+  let r = null, why = "";
+  if (!blind) {
+    try { if (window.labApi) { labApi.start(); if (labApi.ready()) r = labApi.gamePick(inp); else why = "Training on your games\u2026 the first time takes a few seconds."; } } catch (e) {}
+    if (r && !r.main) { why = `No games on record for ${esc((r.missing || []).join(" or ") || "these teams")} yet, so no lineup to rate.`; r = null; }
+  }
+  const nPicks = ["blue", "red"].reduce((n, sd) => n + (((inp.champs || {})[sd]) || []).filter(Boolean).length, 0);
+  let p = null, pre = null, after = null;
+  if (r) {
+    pre = r.main.p;
+    const jm = r.hasDraft && r.judge ? r.models.find(m => m.id === r.judge.id && m.p != null) : null;
+    after = jm ? jm.p : null;
+    p = after != null ? after : pre;
+  }
+  let h = "";
+  if (blind) h = `<div style="font-size:12px;color:var(--muted);line-height:1.6;">Model hidden: log your own read first (Show model when you're done).</div>`;
+  else if (!r) h = `<div style="font-size:12px;color:var(--muted);">${why || "The Model Lab isn't ready yet."}</div>`;
+  else {
+    const stage = (after != null ? `After the draft \u00B7 before it, ${esc(B)} ${pc(pre)}` : nPicks ? `Before the draft \u00B7 ${nPicks} of 10 picks in` : "Before the draft")
+      + (r.main.id === "players_lanes" ? " \u00B7 lane form in" : "");
+    h = `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">${stage}${r.agree ? "" : ` \u00B7 <span style="color:var(--yellow);">models split</span>`}</div>
+      <div style="height:30px;border-radius:7px;overflow:hidden;display:flex;font-size:14px;font-weight:800;">
+        <div style="width:${(p * 100).toFixed(1)}%;background:rgba(91,140,255,.4);display:flex;align-items:center;padding-left:9px;white-space:nowrap;">${esc(B)} ${pc(p)}</div>
+        <div style="flex:1;background:rgba(255,91,91,.32);display:flex;align-items:center;justify-content:flex-end;padding-right:9px;white-space:nowrap;">${pc(1 - p)} ${esc(Rd)}</div></div>`;
+    if (after != null) { try { h += `<div style="font-size:12px;margin-top:5px;">${draftJudgeHtml(draftJudgeOf(r), B, Rd, true)}</div>`; } catch (e) {} }
+    else if (r.range && r.range.note) h += `<div style="font-size:11px;color:var(--muted);margin-top:5px;">${r.range.note}</div>`;
+  }
+  el.innerHTML = h;
+  if (!ed) return;
+  if (blind || p == null) { ed.innerHTML = ""; return; }
+  const side = (name, q, m, col) => {
+    const edge = m != null ? (q - m) * 100 : null;
+    return `<div style="flex:1;min-width:0;padding:7px 9px;border-radius:7px;border:1px solid ${edge != null && edge > 0 ? "var(--green)" : "var(--border)"};">
+      <div style="font-size:11px;font-weight:700;color:${col};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(name)}</div>
+      <div style="font-size:12px;margin-top:2px;">Worth it above <b>${(1 / q).toFixed(2)}</b></div>
+      ${m != null ? `<div style="font-size:12px;">Market ${pc(m)} \u00B7 edge <b style="color:${edge >= 0 ? "var(--green)" : "var(--red)"};">${edge >= 0 ? "+" : "\u2212"}${Math.abs(edge).toFixed(1)}</b></div>` : ""}</div>`;
+  };
+  ed.innerHTML = `<div style="display:flex;gap:8px;margin-top:8px;">${side(B, p, mk, "var(--blue)")}${side(Rd, 1 - p, mk != null ? 1 - mk : null, "var(--red)")}</div>
+    <div style="font-size:10.5px;color:var(--muted);margin-top:4px;line-height:1.5;">"Worth it above": the lowest odds the model's chance pays at. ${mk == null ? "The edge shows once the market's odds are in (they fill themselves when the market has the game)." : "Edge: the model's chance minus the market's, with the bookmaker's margin taken out, in points."}</div>`;
+}
 function renderLogLab() {
+  try { renderCallCard(); } catch (e) {}
   const el = document.getElementById("lab-log-panel");
   if (!el) return;
   if (logMode === "vod") { el.innerHTML = ""; return; }
@@ -30335,10 +30592,11 @@ function runPredictionModel() {
     el.appendChild(mktEl);
   }
 
-  // Prices are compared with the Model Lab (player ratings), the model with the
-  // honest track record — not the number above. No lab yet, no bet suggestion.
+  // Prices are compared with the Model Lab's number on the Model card (after
+  // the draft once all ten picks are in, the same one the bot bets on) — not
+  // the number above. No lab yet, no bet suggestion.
   let labBlue = null;
-  try { if (window.labApi && labApi.ready()) { const lp = labApi.gamePick(labFormInput()); if (lp && lp.main && lp.main.p != null) labBlue = Math.round(lp.main.p * 100); } } catch(e) {}
+  try { if (window.labApi && labApi.ready()) { const v = labCallBlue(labApi.gamePick(labFormInput())); if (v != null) labBlue = Math.round(v * 100); } } catch(e) {}
   const bluePctM = labBlue, redPctM = labBlue == null ? null : 100 - labBlue;
   if (blueOddsInput && redOddsInput && labBlue == null) {
     mktEl.innerHTML = '<div style="font-size:11px;color:var(--muted);">Market comparison waits for the Model Lab to finish training.</div>';
@@ -30392,14 +30650,16 @@ function runPredictionModel() {
       })() : '');
     mktEl.style.display = "block";
 
-    // Bet sizing — pass model % and edge %
-    const winnerPct  = predWinner === "blue" ? bluePctM : redPctM;
-    const edgePct    = predWinner === "blue" ? (bluePctM - mktBlue) : (redPctM - mktRed);
+    // Bet sizing — pass model % and edge %, for your pick (the model's until you pick)
+    const sizeSide   = predWinner || (bluePctM >= 50 ? "blue" : "red");
+    const winnerPct  = sizeSide === "blue" ? bluePctM : redPctM;
+    const edgePct    = sizeSide === "blue" ? (bluePctM - mktBlue) : (redPctM - mktRed);
     updateBetSizing(winnerPct, Math.max(0, edgePct));
   } else {
     mktEl.style.display = "none";
     // Show bet sizing based on model confidence alone (no market odds)
-    const winnerPct = labBlue == null ? 50 : predWinner === "blue" ? labBlue : 100 - labBlue;
+    const sizeSide  = predWinner || (labBlue != null && labBlue >= 50 ? "blue" : "red");
+    const winnerPct = labBlue == null ? 50 : sizeSide === "blue" ? labBlue : 100 - labBlue;
     updateBetSizing(winnerPct, 0);
   }
 }
@@ -31666,7 +31926,7 @@ function lwpCurveSvg(l) {
 function draftJudgeOf(pick) {
   if (!pick || !pick.models || !pick.hasDraft) return null;
   const jid = (pick.judge && pick.judge.id) || "champs";
-  const pre = pick.models.find(m => m.id === "players"), post = pick.models.find(m => m.id === jid) || pick.models.find(m => m.id === "champs");
+  const pre = pick.main || pick.models.find(m => m.id === "players"), post = pick.models.find(m => m.id === jid) || pick.models.find(m => m.id === "champs");
   if (!pre || !post || pre.p == null || post.p == null) return null;
   const mk = pick.models.find(m => m.id === "market");
   return { pre: pre.p, post: post.p, edge: post.p - pre.p, check: pick.judge && pick.judge.check, info: pick.judge && pick.judge.info, model: post.name, mkt: mk && mk.p != null ? mk.p : undefined };
@@ -40030,7 +40290,13 @@ function show(screen) {
     if (screen === "scouting")   renderScouting();
     if (screen === "findings")   renderFindings();
     if (["lab", "log", "today", "dashboard"].includes(screen)) { try { window.labApi && labApi.start(); } catch(e) {} }
-    if (screen === "log") { try { renderLogLab(); } catch(e) {} try { ldRender(); } catch(e) {} }
+    if (screen === "log") {
+      // Folded parts open the way you left them on this device.
+      for (const [id, k] of [["bl-fold", "draftlogger_bl_open_v1"], ["call-details", "draftlogger_call_details_v1"]]) {
+        const d = document.getElementById(id); if (d && !d.dataset.init) { d.dataset.init = "1"; try { d.open = localStorage.getItem(k) === "1"; } catch (e) {} }
+      }
+      try { renderLogLab(); } catch(e) {} try { ldRender(); } catch(e) {}
+    }
     if (screen === "teams")      { renderTeamRatings(); renderTeamsList(); }
     if (screen === "tiers")     renderTiers();
     if (screen === "war") { try { renderWar(); } catch (e) { logAppError("render", e.message, "renderWar"); } }
@@ -40426,6 +40692,12 @@ function _checkCases() {
   });
   t("First Selection: what the choosing team took follows from who picked first", () =>
     eq([fsTook("blue", "blue"), fsTook("red", "blue"), fsTook(null, "red"), fsTook("red", null)], ["first pick", "side", null, null]));
+  t("First Selection: your answer decides what was taken; pick order only says first or second", () => {
+    const S = { a: "order", b: "order", c: "side", d: "side" }, E = id => ({ id });
+    return eq([fsTookOf(E("a"), "blue", "blue", S), fsTookOf(E("b"), "blue", "red", S), fsTookOf(E("c"), "red", "red", S), fsTookOf(E("d"), "red", "blue", S),
+               fsTookOf(E("x"), "blue", "blue", S), fsTookOf(E("x"), "blue", "red", S), fsTookOf(E("a"), "blue", null, S), fsTookOf(E("a"), null, "blue", S)],
+              ["first pick", "second pick", "side", "side", "first pick", "side", "first pick", null]);
+  });
   t("Build number is stamped", () => /^\d{4}\.\d{2}\.\d{2}-b\d+$/.test(BUILD_VERSION) || "bad build number: " + BUILD_VERSION);
   return out;
 }
@@ -40790,6 +41062,8 @@ const LAB = (() => {
         // recorded with (both come from the same game data or the same form),
         // so when the rosters are swapped onto the right teams the champions
         // go with them.
+        // Lane gold at 15 for the lane-form model (2027 on), by team: see labLaneData.
+        lanes: (() => { try { return typeof labLaneData === "function" ? labLaneData(x, r.fix === "swapped") : null; } catch (e) { return null; } })(),
         ord: (() => { try { if (typeof labOrderFeats !== "function") return null; const f = labOrderFeats(x); return f ? (r.fix === "swapped" ? { fp: -f.fp, blind: -f.blind } : f) : null; } catch (e) { return null; } })(),
         champs: (x.champions?.blue || []).length === 5 && (x.champions?.red || []).length === 5
           ? (r.fix === "swapped"
@@ -40864,10 +41138,17 @@ const LAB = (() => {
   const isIntlGame = g => INTERNATIONAL.has(g.league) || g.league === "FS" ||
     (typeof isInternationalGame === "function" && isInternationalGame({ league: g.league, eventContext: g.event }));
 
+  // The player model's settings (tuned on games before Apr 2026), and the ones
+  // the 2027 retune switched to, when they beat these on games held out from
+  // the tuning (see the Model Lab's settings check). Every model built on
+  // player ratings reads them, so the main model and the draft judge agree.
+  const PR_DEFAULTS = { k0: 0.5, k_min: 0.12, k_half: 4, newbie: 0.5, side_lr: 0.01, league_lr: 0.02, scale: 1.2, slump_days: 21, slump_prior: 20 };
+  let TUNED = null;
+  const setTuned = t => { TUNED = t && typeof t === "object" ? { ...t } : null; };
+  const tunedNow = () => (TUNED ? { ...TUNED } : null);
   class PlayerRatings {
     constructor(o = {}) {
-      Object.assign(this, { k0: 0.5, k_min: 0.12, k_half: 4, newbie: 0.5, side_lr: 0.01, league_lr: 0.02, scale: 1.2,
-                            slump_days: 21, slump_prior: 20 }, o);
+      Object.assign(this, PR_DEFAULTS, TUNED || {}, o);
       this.r = new Map(); this.n = new Map(); this.lm = new Map(); this.side = 0;
       // Post-international slump: for three weeks after a team's last
       // international game, its domestic games lean against it. How far is
@@ -41045,7 +41326,8 @@ const LAB = (() => {
     return { all, noOE, results };
   }
 
-  return { clean, noDraftWhy, stripTag, champKey, PlayerRatings, TeamElo, TeamRecord, AlwaysBlue, VARIANTS, walk, score, calibration, seriesProb, runAll, runAllAsync, MAJORS, INTERNATIONAL, isIntlGame };
+  return { clean, noDraftWhy, stripTag, champKey, PlayerRatings, TeamElo, TeamRecord, AlwaysBlue, VARIANTS, walk, score, calibration, seriesProb, runAll, runAllAsync, MAJORS, INTERNATIONAL, isIntlGame,
+    PR_DEFAULTS, setTuned, tunedNow };
 })();
 if (typeof module !== "undefined") module.exports = LAB;
 
@@ -41637,6 +41919,89 @@ const LAB_EXTRA = ((LAB) => {
     }
   }
 
+  // Lane form (2027 on): player ratings plus how far each player's lanes run
+  // ahead of what his champion matchup usually gives. A lane's gold lead at 15
+  // is judged against the matchup's usual lead (each champion's usual lead in
+  // that role, learned from earlier 2027 games): a Jayce up 1,000 when Jayce is
+  // usually up 1,000 earns nothing, and a scaling pick behind by its usual
+  // amount loses nothing. Only the leftover counts, and it counts for less
+  // while either champion has few games. Each player keeps a fading average of
+  // his leftover. What that's worth in win chance is learned from earlier games
+  // against the plain player model's misses, shrunk toward zero until there's
+  // evidence, so if leads beyond the champions don't win games it stays near
+  // zero. Wins and losses move the ratings exactly as in the plain model.
+  // Your lane taps (games the recorder doesn't have) count as the usual lead
+  // of a lane that was ahead at 15; they're judged, but don't teach the
+  // champions' usual leads.
+  class PlayerLanes extends LAB.PlayerRatings {
+    constructor(o = {}) {
+      super(o);
+      Object.assign(this, { from: "9999-12-31", kc0: 4, conf0: 6, fade: 0.93, n0: 3, bprior: 6, cap: 2.5, sd0: 1100, tap0: 1200 }, o);
+      this.ca = new Map(); this.sdv = [0, 1, 2, 3, 4].map(() => ({ s: 0, n: 0 })); this.tv = [0, 1, 2, 3, 4].map(() => ({ s: 0, n: 0 }));
+      this.L = new Map(); this.bA = 0; this.bB = 0; this.zMap = new Map(); this.nRec = 0; this.nTap = 0;
+    }
+    get beta() { return Math.max(0, this.bA / (this.bB + this.bprior)); }
+    sdOf(i) { const v = this.sdv[i]; return v.n >= 20 ? Math.max(300, Math.sqrt(v.s / v.n)) : this.sd0; }
+    tapOf(i) { const v = this.tv[i]; return v.n >= 20 ? v.s / v.n : this.tap0; }
+    usual(i, c) { return c ? this.ca.get(i + "|" + c) || null : null; }
+    form(p) { const x = this.L.get(p); return x ? x.s / (x.w + this.n0) : 0; }
+    dz(g) { return (g.blue.reduce((s, p) => s + this.form(p), 0) - g.red.reduce((s, p) => s + this.form(p), 0)) / 5; }
+    // What lane form adds to blue's log-odds for this game.
+    laneZ(g) { const b = this.beta; return b ? b * this.dz(g) : 0; }
+    predict(g, peek) {
+      const p = super.predict(g, peek), z = this.laneZ(g);
+      return z ? sig(logit(p) + z) : p;
+    }
+    learn(g, pb) {
+      const x = this.dz(g), p0 = super.predict(g, true);
+      if (g.id != null) this.zMap.set(g.id, this.beta * x);
+      if (x) { this.bA += x * (g.blue_won - p0); this.bB += x * x * p0 * (1 - p0); }
+      super.learn(g, p0);
+      if (g.lanes && Array.isArray(g.lanes.d) && String(g.date || "") >= this.from) this.laneLearn(g);
+    }
+    credit(p, v, w) {
+      const x = this.L.get(p) || { s: 0, w: 0 };
+      x.s = x.s * this.fade + v * w; x.w = x.w * this.fade + w;
+      this.L.set(p, x);
+    }
+    laneLearn(g) {
+      const Ln = g.lanes, rec = Ln.src === "rec";
+      const CB = Ln.bc || (g.champs && g.champs.blue) || [], CR = Ln.rc || (g.champs && g.champs.red) || [];
+      let any = false;
+      for (let i = 0; i < 5; i++) {
+        let d = Ln.d[i];
+        if (d == null || !isFinite(d)) continue;
+        const pb = g.blue[Ln.bi ? Ln.bi[i] : i], pr = g.red[Ln.ri ? Ln.ri[i] : i];
+        if (!pb || !pr) continue;
+        if (rec) { if (Math.abs(d) >= 500) { const t = this.tv[i]; t.s += Math.abs(d); t.n++; } }
+        else d = Math.sign(d) * this.tapOf(i);
+        const A = CB[i] || null, B = CR[i] || null;
+        const ea = this.usual(i, A), eb = this.usual(i, B);
+        const na = ea ? ea.n : 0, nb = eb ? eb.n : 0, m = Math.min(na, nb);
+        const E = (ea ? ea.a : 0) - (eb ? eb.a : 0), res = d - E;
+        const conf = A && B && A !== B ? m / (m + this.conf0) : 0;
+        if (conf > 0) {
+          const z = Math.max(-this.cap, Math.min(this.cap, res / this.sdOf(i)));
+          this.credit(pb, z, conf); this.credit(pr, -z, conf);
+        }
+        if (rec && A && B && A !== B) {
+          const sv = this.sdv[i]; if (m >= 3) { sv.s += res * res; sv.n++; }
+          const ka = i + "|" + A, kb = i + "|" + B, xa = ea || { a: 0, n: 0 }, xb = eb || { a: 0, n: 0 };
+          xa.a += res / (xa.n + this.kc0); xa.n++; xb.a -= res / (xb.n + this.kc0); xb.n++;
+          this.ca.set(ka, xa); this.ca.set(kb, xb);
+        }
+        any = true;
+      }
+      if (any) { if (rec) this.nRec++; else this.nTap++; }
+    }
+    // Usual gold lead at 15 by champion in one role (enough games only).
+    usualList(i, min = 8) {
+      const out = [];
+      for (const [k, v] of this.ca) { const j = k.indexOf("|"); if (+k.slice(0, j) === i && v.n >= min) out.push({ c: k.slice(j + 1), a: v.a, n: v.n }); }
+      return out.sort((a, b) => b.a - a.a);
+    }
+  }
+
   // Blend: averages player ratings and team Elo.
   class Blend {
     constructor() { this.a = new LAB.PlayerRatings(); this.b = new LAB.TeamElo(); }
@@ -41745,7 +42110,7 @@ const LAB_EXTRA = ((LAB) => {
     }
   }
 
-  return { PlayerUncertain, PlayerForm, PlayerRoles, PlayerChamps, CompRead, DraftPairs, Blend, Judge, Market, MarketChamps };
+  return { PlayerUncertain, PlayerForm, PlayerRoles, PlayerChamps, CompRead, DraftPairs, PlayerLanes, Blend, Judge, Market, MarketChamps };
 })(LAB);
 if (typeof module !== "undefined") module.exports = LAB_EXTRA;
 
@@ -41757,6 +42122,9 @@ LAB.VARIANTS.push(
     about: "Adds a short-memory streak rating that fades within a few games." },
   { id: "roles", name: "Player ratings · role weights", data: "all", make: () => new LAB_EXTRA.PlayerRoles({ lr: 0.0005 }),
     about: "Learns how much each role (top, jungle, mid, bot, support) swings games." },
+  { id: "players_lanes", name: "Player ratings · lane form (2027)", data: "all",
+    make: () => new LAB_EXTRA.PlayerLanes({ from: typeof draftSeasonFrom === "function" ? draftSeasonFrom() : "9999-12-31" }),
+    about: "Player ratings plus how far each player's lanes run ahead of what his champion matchups usually give at 15 (recorder gold, or your lane taps), from 2027's games. What that's worth is learned too, and stays near zero if it doesn't win games. Wins and losses count exactly as in the plain model." },
   { id: "comp_read", name: "Data-only draft read", data: "all", make: () => new LAB_EXTRA.CompRead(), postDraft: true,
     about: "Shadow model: player ratings plus what Riot's champion data says about each comp and how each bot lane pairing has done. Never sees your reads; feeds nothing until it beats players-only." },
   { id: "draft_pairs", name: "Draft · matchups and synergy (2027)", data: "all", postDraft: true,
@@ -41775,7 +42143,8 @@ LAB.VARIANTS.push(
   { id: "judge", name: "Judge", data: "all", make: () => new LAB_EXTRA.Judge([
       new LAB.PlayerRatings(), new LAB_EXTRA.PlayerUncertain({ s0: 0.4, drift: 0.006, noise: 0.5, scale: 1 }),
       new LAB_EXTRA.PlayerForm({ kf: 0.25, fade: 0.8, wf: 0.6 }), new LAB_EXTRA.PlayerRoles({ lr: 0.0005 }),
-      new LAB.TeamElo(), new LAB.TeamRecord()], { lr: 0.002 }),
+      new LAB.TeamElo(), new LAB.TeamRecord(),
+      new LAB_EXTRA.PlayerLanes({ from: typeof draftSeasonFrom === "function" ? draftSeasonFrom() : "9999-12-31" })], { lr: 0.002 }),
     about: "Watches the other models and learns from their misses how much to trust each one." }
 );
 
@@ -41861,7 +42230,9 @@ LAB.VARIANTS.push(
   const dataSig = () => {
     const b = loadBulkEntries(), p = loadEntries();
     let m = 0; for (const e of b) if ((e.updatedAt || 0) > m) m = e.updatedAt;
-    return b.length + ":" + p.length + ":" + m;
+    // New recorder stat lines and lane taps feed the lane-form model.
+    let lanes = 0; try { lanes = (typeof _statLines !== "undefined" && _statLines ? _statLines.size : 0) + ":" + (localStorage.getItem(TAP_KEY) || "").length; } catch (e) {}
+    return b.length + ":" + p.length + ":" + m + ":" + lanes;
   };
 
   // ── Schedule ───────────────────────────────────────────────────────────────
@@ -42176,6 +42547,8 @@ LAB.VARIANTS.push(
     // The original model pairs your logged games with their imported twins
     // itself, so it keeps reading the imported list.
     state.importedPlusLive = state.bulk.concat(extra.filter(e => !state.bulk.some(b => b.id === e.id)));
+    try { if (typeof statLoadAll === "function") await statLoadAll(); } catch (e) {}
+    { const t = tuneLoad(); LAB.setTuned(t && t.adopted ? t.adopted : null); }
     const R = await LAB.runAllAsync(state.merged, labPause);
     // Latest five for every team name, plus the league they last played in.
     const roster = new Map();
@@ -42200,6 +42573,112 @@ LAB.VARIANTS.push(
     state.run = { ...R, roster: latest, rawRoster: roster }; state.runStamp = (state.runStamp || 0) + 1;
     startOriginal();
     try { if (typeof engineMarksAfterRun === "function") setTimeout(engineMarksAfterRun, 2000); } catch (e) {}
+    setTimeout(() => { maybeRetune().catch(e => console.warn("retune", e)); }, 4000);
+  }
+
+  // ── Settings check (2027) ─────────────────────────────────────────────────
+  // The player model's settings were tuned on games before Apr 2026. Once 2027
+  // has 300 games, nearby settings are tried on the first two thirds of them
+  // (each game still predicted from earlier games only) and the best there is
+  // compared with the settings in use on the last third, which the search
+  // never saw. It switches only when the new settings win there too, by a clear
+  // margin (0.002 log loss a game, so a lucky stretch doesn't flip it), and
+  // looks again each time 2027's games grow by a quarter. Each setting stays
+  // within half to double its original value. Every model built on player
+  // ratings uses the result. Champion settings are left as they are.
+  const TUNE_KEY = "modellab_tuned_v1", TUNE_MIN = 300, TUNE_PARAMS = ["k0", "k_min", "k_half", "newbie", "scale"];
+  const TUNE_NAMES = { k0: "how fast new players move", k_min: "how fast established players move", k_half: "games until a player counts as established",
+    newbie: "how far below average a new player starts", scale: "how far rating gaps stretch the chance" };
+  function tuneLoad() { try { const t = JSON.parse(ls(TUNE_KEY) || "null"); return t && typeof t === "object" ? t : null; } catch (e) { return null; } }
+  async function maybeRetune(force) {
+    const R = state.run; if (!R || state.tuning) return;
+    const from = typeof draftSeasonFrom === "function" ? draftSeasonFrom() : "9999-12-31";
+    const games = R.all.games, g27 = games.filter(g => g.date >= from);
+    const prev = tuneLoad();
+    state.tuneWait = { n: g27.length };
+    if (g27.length < TUNE_MIN) { try { renderLanes(); } catch (e) {} return; }
+    if (!force && prev && prev.from === from && g27.length < prev.n * 1.25) return;
+    state.tuning = true; try { renderLanes(); } catch (e) {}
+    let win = false;
+    try {
+      const cut = g27[Math.floor(g27.length * 2 / 3)].date;
+      const run = async st => {
+        const m = new LAB.PlayerRatings({ ...LAB.PR_DEFAULTS, ...st });
+        let t = Date.now(), tl = 0, tn = 0, hl = 0, hn = 0;
+        for (const g of games) {
+          const p0 = m.predict(g), q = Math.min(Math.max(p0, 1e-6), 1 - 1e-6), l = -Math.log(g.blue_won ? q : 1 - q);
+          if (g.date >= from) { if (g.date < cut) { tl += l; tn++; } else { hl += l; hn++; } }
+          m.learn(g, p0);
+          if (Date.now() - t > 40) { await labPause(); t = Date.now(); }
+        }
+        return { tune: tl / Math.max(1, tn), hold: hl / Math.max(1, hn), tn, hn };
+      };
+      const pick = o => Object.fromEntries(TUNE_PARAMS.map(k => [k, +(+o[k]).toFixed(4)]));
+      const cur = pick({ ...LAB.PR_DEFAULTS, ...(LAB.tunedNow() || {}) });
+      const curR = await run(cur);
+      let best = cur, bestR = curR, tried = 1;
+      const lim = (k, v) => Math.min(LAB.PR_DEFAULTS[k] * 2, Math.max(LAB.PR_DEFAULTS[k] * 0.5, v));
+      for (let pass = 0; pass < 2; pass++) for (const k of TUNE_PARAMS) for (const f of [0.6, 1.6]) {
+        const v = lim(k, best[k] * f); if (Math.abs(v - best[k]) < 1e-9) continue;
+        const c = pick({ ...best, [k]: v }); tried++;
+        const r = await run(c);
+        if (r.tune < bestR.tune - 1e-5) { best = c; bestR = r; }
+      }
+      win = best !== cur && bestR.hold < curR.hold - 0.002;
+      lsSet(TUNE_KEY, JSON.stringify({ v: 1, at: Date.now(), from, n: g27.length, cut, tried, cur, best,
+        ll: { tuneOld: curR.tune, tuneNew: bestR.tune, holdOld: curR.hold, holdNew: bestR.hold, tn: curR.tn, hn: curR.hn },
+        changed: win, adopted: win ? best : (prev && prev.adopted) || null, since: win ? Date.now() : (prev && prev.since) || null }));
+    } finally { state.tuning = false; }
+    if (win) { await compute(); renderAll(); notify(); }
+    else { try { renderLanes(); } catch (e) {} }
+  }
+
+  function renderLanes() {
+    const el = $("lanes"); if (!el || !state.run) return;
+    const R = state.run, lr = R.results.find(r => r.id === "players_lanes"), m = lr && lr.model;
+    const g0 = v => (v >= 0 ? "+" : "\u2212") + Math.abs(Math.round(v)).toLocaleString();
+    const l3 = v => v.toFixed(3);
+    const ROLE = ["Top", "Jungle", "Mid", "Bot", "Support"];
+    let h = "";
+    if (!m) h = `<div class="small muted">The lane-form model isn't running.</div>`;
+    else {
+      const n = m.nRec + m.nTap, lf = laneSwitch(R);
+      if (!n) h += `<div class="small muted">Starts with 2027's games: each lane's gold at 15 from the recorder (or your lane taps where it has nothing), judged against what that champion matchup usually gives. Nothing in yet.</div>`;
+      else {
+        const sd = [0, 1, 2, 3, 4].reduce((t, i) => t + m.sdOf(i), 0) / 5, b = m.beta;
+        const pts = (1 / (1 + Math.exp(-b * 500 / sd)) - 0.5) * 100;
+        h += `<div class="small">${n.toLocaleString()} game${n === 1 ? "" : "s"} of 2027 lanes in: ${m.nRec.toLocaleString()} from the recorder, ${m.nTap.toLocaleString()} from your taps.</div>`;
+        h += `<div class="small" style="margin-top:6px">A lead beyond what the champions usually give is worth, so far: ${b < 0.005 ? "nothing (it hasn't shown that it wins games)" : `about ${pts.toFixed(1)} points of win chance for a lineup running +500 gold a lane beyond its matchups`}.</div>`;
+      }
+      const ll = x => x ? `${x[0].toFixed(4)} \u2192 ${x[1].toFixed(4)}` : "\u2013";
+      if (lf && lf.on) h += `<div class="small" style="margin-top:6px;color:var(--green)">In use: the Model card, the bot and Discord include it, since it beat the plain player model on 2027's games (${lf.n} with lane form in play). Log loss ${ll(lf.pre)} before the draft, ${ll(lf.post)} after it.</div>`;
+      else if (lf && lf.n < lf.need) h += `<div class="small muted" style="margin-top:6px">Not in use yet: the Model card and the bot switch to it on their own once it beats the plain player model on ${lf.need} 2027 games with lane form in play (${lf.n} so far), before and after the draft.</div>`;
+      else if (lf) h += `<div class="small muted" style="margin-top:6px">Not in use: it hasn't beaten the plain player model on 2027's games yet. Log loss ${ll(lf.pre)} before the draft, ${ll(lf.post)} after it (lower is better; it needs both).</div>`;
+      const rows = ROLE.map((r, i) => {
+        const L = m.usualList(i, 8); if (!L.length) return "";
+        const f = x => `${esc(typeof champDisplay === "function" && typeof champKey === "function" ? champDisplay(champKey(x.c)) || x.c : x.c)} ${g0(x.a)} <span class="muted">${x.n}</span>`;
+        const top = L.slice(0, 3), low = L.length > 3 ? L.slice(-Math.min(3, L.length - 3)).reverse() : [];
+        return `<div class="tiny" style="margin-top:4px"><b>${r}</b> \u00B7 ${top.map(f).join(" \u00B7 ")}${low.length ? ` <span class="muted">| lowest</span> ${low.map(f).join(" \u00B7 ")}` : ""}</div>`;
+      }).join("");
+      h += `<details style="margin-top:8px"><summary class="small">Usual gold lead at 15 by champion</summary>${rows || `<div class="tiny muted" style="margin-top:4px">Fills in once champions have 8 recorded games in a role.</div>`}
+        <div class="tiny muted" style="margin-top:6px">Against an average opponent in the same role, from 2027's recorded games (8+). This is what a lane's lead is judged against.</div></details>`;
+    }
+    const t = tuneLoad(), w = state.tuneWait;
+    h += `<div style="border-top:1px solid var(--border);margin-top:10px;padding-top:8px">`;
+    if (state.tuning) h += `<div class="small muted">Settings check: trying settings on 2027's games\u2026</div>`;
+    else if (!t) h += `<div class="small muted">Settings check: runs once 2027 has ${TUNE_MIN} games${w ? ` (${w.n} so far)` : ""}. Until then the settings tuned on games before Apr 2026 stay.</div>`;
+    else {
+      const d = new Date(t.at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      h += `<div class="small">Settings check, ${d}: ${t.n} 2027 games. Tuned on the ones before ${esc(t.cut)}, checked on the ${t.ll.hn} after it.</div>`;
+      h += t.changed ? `<div class="small" style="margin-top:4px;color:var(--green)">Switched: the new settings won on the games held out (log loss ${l3(t.ll.holdOld)} \u2192 ${l3(t.ll.holdNew)}).</div>`
+        : `<div class="small muted" style="margin-top:4px">Kept the settings in use: the best nearby ones didn't beat them clearly on the games held out (${l3(t.ll.holdOld)} vs ${l3(t.ll.holdNew)}; they need to be 0.002 lower).</div>`;
+      if (t.adopted) {
+        const ch = TUNE_PARAMS.filter(k => Math.abs(t.adopted[k] - LAB.PR_DEFAULTS[k]) > 1e-6);
+        if (ch.length) h += `<div class="tiny muted" style="margin-top:4px">In use: ${ch.map(k => `${TUNE_NAMES[k]} ${LAB.PR_DEFAULTS[k]} \u2192 ${t.adopted[k]}`).join(" \u00B7 ")}. 2027 games before ${esc(t.cut)} helped pick these, so scores on them flatter the player models a little.</div>`;
+      }
+    }
+    h += `<div class="tiny muted" style="margin-top:4px">Champion settings are left as they are.</div></div>`;
+    el.innerHTML = h;
   }
 
   // ── Original Draft Logger model ────────────────────────────────────────────
@@ -42883,7 +43362,7 @@ LAB.VARIANTS.push(
   function renderAll() {
     $("setup").style.display = "none";
     $("main").style.display = "";
-    renderStatus(); renderBoard(); renderCalib(); renderRecent(); renderUpcoming(); renderData(); renderOrigStatus(); try { renderScorecard(); } catch (e) {}
+    renderStatus(); renderBoard(); renderCalib(); renderRecent(); renderUpcoming(); renderData(); renderOrigStatus(); try { renderScorecard(); } catch (e) {} try { renderLanes(); } catch (e) { console.warn("lanes", e); }
   }
 
   function renderSetup() {
@@ -42901,6 +43380,7 @@ LAB.VARIANTS.push(
     busy = true;
     try {
       if (first) $("status").textContent = "Loading games…";
+      try { if (typeof statLoadAll === "function") await statLoadAll(); } catch (e) {}
       const [d] = await Promise.all([loadData(), loadSchedule().then(loadDrafts)]);
       if (!d) { if (!state.run) { $("status").textContent = "Waiting for your games…"; renderSetup(); } return; }
       const sig = dataSig();
@@ -43026,6 +43506,37 @@ LAB.VARIANTS.push(
     _jmCache = { run: R, r: pick };
     return pick;
   }
+  // Lane form on or off for the Model card, the bot and Discord. On once the
+  // lane-form model has beaten the plain player model on 2027's games, with
+  // 150 of them where lane form was in play, both before the draft and with
+  // the same lane term on top of the draft judge after it. Both sides of the
+  // test are walk-forward predictions, made before each game was played.
+  const LANE_NEED = 150;
+  let _lfCache = null;
+  function laneSwitch(R) {
+    if (!R) return null;
+    if (_lfCache && _lfCache.run === R) return _lfCache.v;
+    const a = R.results.find(r => r.id === "players"), b = R.results.find(r => r.id === "players_lanes"), j = judgeModel(R);
+    let v = { on: false, n: 0, games: 0, need: LANE_NEED, pre: null, post: null };
+    if (a && b && b.model && b.model.zMap) {
+      const from = typeof draftSeasonFrom === "function" ? draftSeasonFrom() : "9999-12-31", Z = b.model.zMap;
+      const sg = z => 1 / (1 + Math.exp(-z)), lo = p => Math.log(p / (1 - p));
+      const ll = (p, w) => { const q = Math.min(Math.max(p, 1e-6), 1 - 1e-6); return -Math.log(w ? q : 1 - q); };
+      let n = 0, live = 0, la = 0, lb = 0, nj = 0, lj = 0, ljz = 0;
+      for (const g of b.games) {
+        if (g.date < from) continue;
+        const pa = a.preds.get(g.id), pb = b.preds.get(g.id); if (pa == null || pb == null) continue;
+        n++; la += ll(pa, g.blue_won); lb += ll(pb, g.blue_won);
+        const z = Z.get(g.id) || 0; if (Math.abs(z) > 1e-9) live++;
+        const pj = j && g.champs ? j.preds.get(g.id) : null;
+        if (pj != null) { nj++; lj += ll(pj, g.blue_won); ljz += ll(z ? sg(lo(Math.min(Math.max(pj, 1e-6), 1 - 1e-6)) + z) : pj, g.blue_won); }
+      }
+      v = { on: live >= LANE_NEED && lb < la && nj >= LANE_NEED / 2 && ljz < lj, n: live, games: n, need: LANE_NEED,
+            pre: n ? [la / n, lb / n] : null, post: nj ? [lj / nj, ljz / nj] : null, nj };
+    }
+    _lfCache = { run: R, v };
+    return v;
+  }
   // The judge against results: of the drafts it called (2+ points) since Apr 1,
   // how often that side won, against what the player model expected before the
   // draft and what the judge itself claimed after it.
@@ -43094,7 +43605,17 @@ LAB.VARIANTS.push(
     } else if (hasDraft) {
       for (const id of ["hybrid", "orig_learn", "orig"]) models.push({ id, name: origNames[id], postDraft: true, p: null, pending: true });
     }
-    const main = models.find(m => m.id === "players");
+    let main = models.find(m => m.id === "players");
+    // Lane form on (see laneSwitch): the lane-form model is the chance before
+    // the draft, and the draft judge gets the same lane term on top after it.
+    let laneOn = null;
+    try {
+      const lf = laneSwitch(R);
+      if (lf && lf.on) {
+        const ml = models.find(m => m.id === "players_lanes" && m.p != null), lm = (R.results.find(r => r.id === "players_lanes") || {}).model;
+        if (ml && lm) { main = ml; laneOn = { z: lm.laneZ({ ...g }) }; }
+      }
+    } catch (e) {}
     // A team back from an international within three weeks: how much the
     // player model is leaning against it for that.
     let slump = null;
@@ -43113,6 +43634,14 @@ LAB.VARIANTS.push(
     try { if (main && main.p != null) { range = probRange(bp, rp, g.blue_team, g.red_team, main.p); if (range) range.note = rangeNote(range); } } catch (e) {}
     let judge = null;
     try { const jm = judgeModel(R); judge = { id: jm ? jm.id : "champs", check: judgeCheck(R), info: hasDraft ? judgeInfo(R, g.champs) : null }; } catch (e) {}
+    if (laneOn && judge && hasDraft) {
+      const jp = models.find(m => m.id === judge.id && m.p != null);
+      if (jp) {
+        const q = Math.min(Math.max(jp.p, 1e-6), 1 - 1e-6), p = 1 / (1 + Math.exp(-(Math.log(q / (1 - q)) + laneOn.z)));
+        models.push({ id: judge.id + "_lanes", name: jp.name + " + lane form", postDraft: true, p });
+        judge.id = judge.id + "_lanes";
+      }
+    }
     return { main, models, hasDraft, agree: picks.every(x => x === picks[0]), acc, slump, range, judge,
       rosters: { blue: bp.map(h => R.all.display.get(h) || h), red: rp.map(h => R.all.display.get(h) || h) },
       fromLive: { blue: five(o.bluePlayers), red: five(o.redPlayers) } };
@@ -43251,8 +43780,13 @@ let _rvCache = null;
       if (!pre || !post || !pre.model || !post.model || !post.model.base) return null;
       const r4 = v => Math.round(v * 1e4) / 1e4;
       const obj = m => Object.fromEntries([...m].map(([k, v]) => [k, r4(v)]));
-      const pr = m => ({ r: obj(m.r), lm: obj(m.lm), side: r4(m.side), scale: m.scale, newbie: m.newbie });
+      // Lane form on: each player's lane form goes into his rating, scaled so
+      // the recorder's average of five gives the lane-form model's chance.
+      let lm = null; try { const lf = laneSwitch(R); if (lf && lf.on) lm = (R.results.find(r => r.id === "players_lanes") || {}).model || null; } catch (e) {}
+      const rr = m => { if (!lm || !lm.beta) return m.r; const out = new Map(m.r); for (const [k, v] of out) out.set(k, v + lm.beta / m.scale * lm.form(k)); return out; };
+      const pr = m => ({ r: obj(rr(m)), lm: obj(m.lm), side: r4(m.side), scale: m.scale, newbie: m.newbie });
       return { at: Date.now(), games: R.results.length ? (pre.games || []).length : 0, intl: [...LAB.INTERNATIONAL],
+        lanes: lm ? { on: true, beta: r4(lm.beta) } : { on: false },
         players: pr(pre.model), champs: { base: pr(post.model.base), c: obj(post.model.c), wc: post.model.wc } };
     },
   };
