@@ -2315,7 +2315,7 @@ details.mp-old>summary span{font-size:11px}
   <div id="build-note" style="display:none;font-size:12px;line-height:1.6;background:var(--surface2);
        border:1px solid var(--yellow);border-radius:8px;padding:10px 12px;margin-bottom:14px;"></div>
   <div style="font-size:11px;color:var(--muted);margin-bottom:14px;text-align:center;">
-    Build <b style="color:var(--text);" id="build-label">2026.11.23-b205</b>
+    Build <b style="color:var(--text);" id="build-label">…</b>
   </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">📈 Live win bar</div>
@@ -2875,7 +2875,10 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.18-b326";
+const BUILD_VERSION = "2026.12.18-b330";
+// The page's build number, filled in as soon as the code starts (it used to sit
+// in the page as an old number until startup finished).
+try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
 // Leaguepedia is off this app for good: nothing that would call it runs.
 var NO_LEAGUEPEDIA = true;
 const BUILD_KEY = "draftlogger_build_v1";
@@ -4287,7 +4290,7 @@ function initPickInputs() {
 // tap it can tell was wrong (one champion off on a side) is fixed, here or on
 // the saved game. The order is saved with the game, for the model's marks.
 let _ld = { f: null, seq: [], q: "", conf: null, open: false, pins: { blue: {}, red: {} }, sel: null };
-function ldReset() { _ld = { f: null, seq: [], q: "", conf: null, open: false, pins: { blue: {}, red: {} }, sel: null }; }
+function ldReset() { _ld = { f: null, seq: [], q: "", conf: null, open: false, pins: { blue: {}, red: {} }, sel: null, flex: new Set() }; }
 let _ldStats = null;
 function ldStats() {
   loadAllGameData();
@@ -4374,7 +4377,77 @@ function ldApply() {
 }
 function ldFirst(sd) { if (_ld.f !== sd) { _ld.f = sd; _ld.seq = []; _ld.conf = null; } ldFillPlayers(); ldRender(); ldApply(); }
 function ldTap(k) { if (!_ld.f || _ld.seq.length >= DRAFT_SEQ.length) return; _ld.seq.push(k || null); _ld.q = ""; if (DRAFT_SEQ[_ld.seq.length - 1][1] === "pick") ldApply(); ldRender(); ldWatchFeed(); }
-function ldUndo() { if (!_ld.seq.length) return; const was = DRAFT_SEQ[_ld.seq.length - 1][1]; _ld.seq.pop(); if (was === "pick") ldApply(); ldRender(); }
+function ldUndo() { if (!_ld.seq.length) return; const was = DRAFT_SEQ[_ld.seq.length - 1][1], k = _ld.seq.pop(); if (k && _ld.flex) _ld.flex.delete(k); if (was === "pick") ldApply(); ldRender(); }
+function ldFlexTap(k) { if (!k) return; _ld.flex = _ld.flex || new Set(); if (_ld.flex.has(k)) _ld.flex.delete(k); else _ld.flex.add(k); ldRender(); }
+// The best role for a pick you marked flex, by the draft model alone (no
+// player play rates). For each role the champion is played in (by anyone, over
+// the last 400 days): put it there, put the side's other picks in the other
+// roles by where each champion is played, then fill the side's open roles with
+// the best champions the draft model can find (matchups against what the other
+// side has picked, synergy with the side's picks; banned and picked champions
+// left out), and read the side's chance: the player model's chance before the
+// draft plus the draft model's share. The other side's picks still to come
+// aren't guessed.
+let _ldRolePools = null;
+function ldRolePools() {
+  if (!window.labApi || !labApi.ready()) return null;
+  const st = labApi.runStamp ? labApi.runStamp() : 0;
+  if (_ldRolePools && _ldRolePools.st === st) return _ldRolePools.R;
+  const R = []; for (const g of labApi.cleanGames()) rolePoolAdd(R, g);
+  _ldRolePools = { st, R };
+  return R;
+}
+function ldFlexAdvice(c) {
+  const i = _ld.seq.indexOf(c); if (i < 0 || DRAFT_SEQ[i][1] !== "pick") return null;
+  const sd = ldSideOf(i), other = sd === "blue" ? "red" : "blue", key = x => (x ? LAB.champKey(x) : null);
+  let M = null, p0 = 0.5;
+  try { if (window.labApi && labApi.ready()) { M = labApi.variantModel("draft_pairs"); const lp = labApi.gamePick(labFormInput()); if (lp && lp.main && lp.main.p != null) p0 = sd === "blue" ? lp.main.p : 1 - lp.main.p; } } catch (e) {}
+  const R = ldRolePools() || [], today = localDateStr(), now = Date.parse(today), cut = now - 400 * 864e5;
+  const wOf = (k, r) => { const x = k && R[r] && R[r].get(k); return x && x.t >= cut ? x.w * Math.pow(0.5, Math.max(0, now - x.t) / (ROLE_HALF_DAYS * 864e5)) : 0; };
+  const ck = key(c), mine = ldSidePicks(sd).map(key).filter(k => k && k !== ck);
+  const opp = (pickedChamps[other] || []).map(key), taken = new Set(_ld.seq.filter(Boolean).map(key));
+  const nowRole = pickedChamps[sd].indexOf(c);
+  // The roles it's really played in (15%+ of its games, see champRealRoles),
+  // plus the one it's in on the board when you moved it there or Riot's feed
+  // put it there (a Jayce that turns out to be going jungle gets compared).
+  let roles = champRealRoles(c);
+  const placed = nowRole >= 0 && ((_ld.pins[sd] && c in _ld.pins[sd]) || _ld.conf);
+  if (nowRole >= 0 && (placed || !roles.length) && !roles.includes(nowRole)) roles = [...roles, nowRole];
+  const q = Math.min(Math.max(p0, 1e-4), 1 - 1e-4), base = Math.log(q / (1 - q)), sgn = sd === "blue" ? 1 : -1;
+  // Every way to seat `ks` in `slots` (at most 4 into 4), best by where each champion is played.
+  const seat = (ks, slots) => {
+    let best = null, bestS = -Infinity;
+    const go = (j, left, cur) => {
+      if (j === ks.length) { const t = cur.reduce((a, r, x) => a + Math.log(1 + wOf(ks[x], r)), 0); if (t > bestS) { bestS = t; best = cur.slice(); } return; }
+      left.forEach((r, x) => { cur.push(r); go(j + 1, left.filter((_, y) => y !== x), cur); cur.pop(); });
+    };
+    go(0, slots, []);
+    return best || [];
+  };
+  const rows = [], lists = [0, 1, 2, 3, 4].map(x => rolePoolOf(R, x, today).slice(0, 40));
+  for (const r of roles) {
+    const C = [null, null, null, null, null]; C[r] = ck;
+    const st = seat(mine, [0, 1, 2, 3, 4].filter(x => x !== r)); mine.forEach((k, x) => { if (st[x] != null) C[st[x]] = k; });
+    const champs = { [sd]: C, [other]: opp.slice() }, fills = [], used = new Set(taken);
+    let open = [0, 1, 2, 3, 4].filter(x => !C[x]);
+    while (M && open.length) {
+      let best = null;
+      for (const rr of open) for (const cand of lists[rr]) {
+        if (used.has(cand)) continue;
+        const d = sgn * M.addZ(champs, sd, rr, cand);
+        if (!best || d > best.d) best = { r: rr, c: cand, d };
+      }
+      if (!best) break;
+      C[best.r] = best.c; used.add(best.c); fills.push(best); open = open.filter(x => x !== best.r);
+    }
+    const zs = M ? sgn * M.draftZ(champs) : 0;
+    rows.push({ r, p: 1 / (1 + Math.exp(-(base + zs))), fills, w: wOf(ck, r) });
+  }
+  if (!rows.length) return null;
+  const spread = Math.max(...rows.map(x => x.p)) - Math.min(...rows.map(x => x.p)), modelHas = !!M && spread >= 0.005;
+  rows.sort((a, b) => (modelHas ? b.p - a.p : b.w - a.w));
+  return { c, sd, rows, roles, modelHas, now: nowRole, shares: (champRoleShares(c) || {}).share || null };
+}
 function ldClear() { ldReset(); ldRender(); }
 function ldSearch(v) { _ld.q = v; const g = document.getElementById("ld-grid"); if (g) g.innerHTML = ldGridHtml(); }
 function ldSetPlayer(sd, i, v) { pickedPlayers[sd][i] = String(v || "").trim(); ldApply(); }
@@ -4413,19 +4486,37 @@ function ldRender() {
     const k = _ld.seq.length;
     const cell = i => {
       const kind = DRAFT_SEQ[i][1], sd = ldSideOf(i), v = _ld.seq[i];
+      if (i < k && kind === "pick" && v) {
+        const on = !!(_ld.flex && _ld.flex.has(v)), nth = _ld.seq.slice(0, i).filter((x, j) => DRAFT_SEQ[j][1] === "pick" && ldSideOf(j) === sd).length, sug = !on && nth < 3 && champMultiRole(v);
+        return `<button class="do-pick${on ? " on" : ""}${sug ? " sug" : ""}" style="border-color:${col(sd)};" title="${on ? "flex \u00B7 tap to unmark" : "tap to mark it a flex pick"}" onclick="ldFlexTap('${v}')">${esc(champDisplay(v))}${on ? " \u21C4" : ""}</button>`;
+      }
       if (i < k) return `<span class="${kind === "ban" ? "do-ban" : "do-pick"}" style="border-color:${col(sd)};${v ? "" : "opacity:.45;"}">${v ? esc(champDisplay(v)) : "skipped"}</span>`;
       if (i === k) return `<span class="do-pick" style="border-color:${col(sd)};border-style:dashed;color:var(--muted);">${kind}\u2026</span>`;
       return "";
     };
     const row = (label, a, b) => { const c = []; for (let i = a; i <= b; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
     h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
+    if (k > 6) h += `<div style="font-size:10.5px;color:var(--muted);">Tap a pick to mark it flex (\u21C4); dashed ones were played in more than one role.</div>`;
+    // Each pick marked flex: the best role for it.
+    for (const c of [...(_ld.flex || [])]) {
+      let a = null; try { a = ldFlexAdvice(c); } catch (e) {}
+      if (!a) continue;
+      const tie = new Set(a.rows.map(x => Math.round(x.p * 100))).size < a.rows.length;   // a tenth of a point when whole points look the same
+      const pc = x => (tie ? (x * 100).toFixed(1) : Math.round(x * 100)) + "%", R = r => ["Top", "Jungle", "Mid", "Bot", "Support"][r], b = a.rows[0];
+      // With each role: the best champions found for the other roles it's in contention for.
+      const fillTxt = x => { const f = x.fills.filter(y => a.roles.includes(y.r)); return f.length ? ` <span style="color:var(--muted);">(${f.map(y => esc(engName(y.c)) + " " + R(y.r).toLowerCase()).join(", ")})</span>` : ""; };
+      const bits = a.rows.map((x, j) => `${j === 0 && a.modelHas ? `<b>${R(x.r)}</b>` : R(x.r)}${a.modelHas ? " " + pc(x.p) + fillTxt(x) : ""}`).join(" / ");
+      const move = a.modelHas && a.now >= 0 && a.now !== b.r ? ` <span style="color:var(--yellow);">Now in ${R(a.now)}: tap it below, then ${R(b.r)}, to move it.</span>` : "";
+      if (a.rows.length < 2) { const sh = a.shares; h += `<div style="font-size:11px;margin-top:4px;line-height:1.5;"><b style="color:${col(a.sd)};">\u21C4 ${esc(champDisplay(c))}</b> is only really played ${R(b.r)}${sh ? ` (${Math.round(sh[b.r] * 100)}% of its games; no other role reaches 15%)` : ""}.</div>`; continue; }
+      h += `<div style="font-size:11px;margin-top:4px;line-height:1.5;"><b style="color:${col(a.sd)};">\u21C4 ${esc(champDisplay(c))}</b> ${a.modelHas ? `should go ${bits}` : `is played ${bits} <span style="color:var(--muted);">(the draft model has no view yet, so no pick between them)</span>`}.${move}</div>`;
+    }
     if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="ldUndo()">Undo</button>`;
     // Roles as worked out so far; tap one champion and then another role to swap.
     if (_ld.seq.some((c, i) => c && DRAFT_SEQ[i][1] === "pick")) {
       const sel = _ld.sel;
       h += `<div style="margin:6px 0 2px;">${["blue", "red"].map(sd => `<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-bottom:4px;">${ROLES.map((ro, r) => {
         const c = pickedChamps[sd][r], on = sel && sel.sd === sd && sel.r === r, pin = c && _ld.pins[sd] && c in _ld.pins[sd];
-        return `<button onclick="ldRoleTap('${sd}', ${r})" style="font-size:10.5px;padding:4px 2px;border-radius:6px;cursor:pointer;background:${on ? col(sd) : "none"};color:${on ? "#fff" : "var(--text)"};border:1px ${c ? "solid" : "dashed"} ${col(sd)};min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${pin ? "you put this here" : "tap, then tap the role to swap with"}"><span style="color:${on ? "#fff" : "var(--muted)"};">${ROLE_ABBR[ro]}</span> ${c ? esc(champDisplay(c)) + (pin ? " \u2022" : "") : "\u2014"}</button>`;
+        return `<button onclick="ldRoleTap('${sd}', ${r})" style="font-size:10.5px;padding:4px 2px;border-radius:6px;cursor:pointer;background:${on ? col(sd) : "none"};color:${on ? "#fff" : "var(--text)"};border:1px ${c ? "solid" : "dashed"} ${col(sd)};min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${pin ? "you put this here" : "tap, then tap the role to swap with"}"><span style="color:${on ? "#fff" : "var(--muted)"};">${ROLE_ABBR[ro]}</span> ${c ? esc(champDisplay(c)) + (_ld.flex && _ld.flex.has(c) ? " \u21C4" : "") + (pin ? " \u2022" : "") : "\u2014"}</button>`;
       }).join("")}</div>`).join("")}<div style="font-size:10.5px;color:var(--muted);">${sel ? "Now tap the role to swap it with." : "Roles are worked out as you go; a flex pick in the wrong role: tap it, then the right role. Riot's feed has the final say at game start."}</div></div>`;
     }
     if (k < DRAFT_SEQ.length) {
@@ -4468,7 +4559,9 @@ function ldFromFeed(bp, rp) {
   const F = ldFeedFives(bp, rp);
   const lists = { blue: [], red: [] }, idx = { blue: [], red: [] };
   _ld.seq.forEach((c, i) => { if (DRAFT_SEQ[i][1] === "pick") { const sd = ldSideOf(i); lists[sd].push(c); idx[sd].push(i); } });
+  const before = { blue: lists.blue.slice(), red: lists.red.slice() };
   const res = ldFixOrder(lists, F.champs);
+  if (_ld.flex) flexFollow(_ld.flex, before, lists);
   for (const sd of ["blue", "red"]) lists[sd].forEach((c, j) => { _ld.seq[idx[sd][j]] = c; });
   renderPickInputs(F.b, F.r);
   _ld.conf = { at: Date.now(), fixed: res.fixed, doubt: res.doubt.map(sd => ldTeam(sd)).join(" and ") };
@@ -4503,6 +4596,8 @@ function ldSaveWith(entry) {
   entry.tapDraft = true;
   if (_ld.conf) entry.feedCheck = { at: _ld.conf.at, fixed: _ld.conf.fixed, doubt: _ld.conf.doubt || "" };
   const m = loadManualOrders(); m[entry.id] = o; saveManualOrders(m);
+  const picked = new Set([...o.bp, ...o.rp].filter(Boolean)), fl = [...(_ld.flex || [])].filter(k => picked.has(k));
+  if (fl.length) { const f = loadFlex(); f[entry.id] = fl; saveFlex(f); }
 }
 // A logged game saved before the game started is checked when the feed has it,
 // whenever the app is open (every minute, for two days).
@@ -4519,7 +4614,8 @@ async function ldConfirmSaved() {
     if (hitR > hitB) { fC = { blue: fC.red, red: fC.blue }; fP = { blue: fP.red, red: fP.blue }; }
     const orders = loadManualOrders(), o = orders[e0.id];
     let res = { fixed: [], doubt: [] };
-    if (o) { const lists = { blue: (o.bp || []).slice(), red: (o.rp || []).slice() }; res = ldFixOrder(lists, fC); o.bp = lists.blue; o.rp = lists.red; o.checked = now; orders[e0.id] = o; saveManualOrders(orders); }
+    if (o) { const lists = { blue: (o.bp || []).slice(), red: (o.rp || []).slice() }, before = { blue: lists.blue.slice(), red: lists.red.slice() }; res = ldFixOrder(lists, fC); o.bp = lists.blue; o.rp = lists.red; o.checked = now; orders[e0.id] = o; saveManualOrders(orders);
+      if (res.fixed.length) { const f = loadFlex(), st = new Set(f[e0.id] || []); if (st.size) { flexFollow(st, before, lists); f[e0.id] = [...st]; saveFlex(f); } } }
     ldPatchEntry(e0.id, { champions: { blue: fC.blue.slice(), red: fC.red.slice() }, players: { blue: fP.blue.slice(), red: fP.red.slice() },
       feedCheck: { at: now, fixed: res.fixed, doubt: res.doubt.map(sd => sd === "blue" ? e0.blueTeam : e0.redTeam).join(" and ") } });
   }
@@ -10548,18 +10644,26 @@ setInterval(() => { if (document.visibilityState === "visible") draftOrderTick()
 // when it's in the team's first three picks and the champion has been played
 // in more than one role: at least 15% of its games in a second role, 10+ games.
 let _flexRoles = null;
-function champMultiRole(key) {
+// The roles a champion really gets played in: at least 15% of its games, once
+// it has 10 (the champion data: 2026 in full, earlier seasons at half, 2027 as
+// it comes). A champion with two such roles is a real flex (the dashed picks),
+// and only these roles are offered for a pick you mark flex, so a champion that
+// went support once doesn't get suggested there.
+const FLEX_ROLE_SHARE = 0.15, FLEX_ROLE_MIN = 10;
+function champRoleShares(key) {
   loadAllGameData();
   if (!_flexRoles || _flexRoles.k !== _allGamesKey) {
     const m = new Map();
     try { for (const [id, d] of Object.entries(buildChampionData().champMap)) {
-      const apps = Object.values(d.roles).map(r => r.appearances), tot = apps.reduce((a, b) => a + b, 0);
-      m.set(id, tot >= 10 && apps.filter(a => a / tot >= 0.15).length >= 2);
+      const apps = ROLES.map(r => (d.roles[r] && d.roles[r].appearances) || 0), tot = apps.reduce((a, b) => a + b, 0);
+      m.set(id, { tot, share: apps.map(a => (tot ? a / tot : 0)) });
     } } catch (e) {}
     _flexRoles = { k: _allGamesKey, m };
   }
-  return !!_flexRoles.m.get(key);
+  return _flexRoles.m.get(key) || null;
 }
+function champRealRoles(key) { const x = champRoleShares(key); return x && x.tot >= FLEX_ROLE_MIN ? [0, 1, 2, 3, 4].filter(r => x.share[r] >= FLEX_ROLE_SHARE) : []; }
+function champMultiRole(key) { return champRealRoles(key).length >= 2; }
 function toggleFlex(gameId, key) {
   const f = loadFlex(), s = new Set(f[gameId] || []);
   if (s.has(key)) s.delete(key); else s.add(key);
@@ -10567,6 +10671,11 @@ function toggleFlex(gameId, key) {
   saveFlex(f);
 }
 function mhFlex(id, key) { toggleFlex(id, key); mhRepaint(id); }
+// A mis-tapped pick the feed corrected keeps its flex tag: before/after are each
+// side's pick lists, the same length, as they were and as they are now.
+function flexFollow(set, before, after) {
+  for (const sd of ["blue", "red"]) (before[sd] || []).forEach((c, j) => { const d = (after[sd] || [])[j]; if (c && d && c !== d && set.has(c)) { set.delete(c); set.add(d); } });
+}
 // ── Pick order you enter ─────────────────────────────────────────────────────
 // Yours always wins over anything fetched, and it syncs to your other devices.
 const DORDER_MANUAL_KEY = "draftlogger_draft_order_manual_v1";   // synced: { gameId: order }
@@ -10621,7 +10730,7 @@ function doGame(id) { return _mhById.get(id) || loadAllGameDataWithPreseason().f
 function mhDoEdit(id) {
   const e = doGame(id); if (!e) return;
   const o = draftOrderOf(e);
-  _doEdit = { id, f: o ? o.f : null, seq: [], q: "" };
+  _doEdit = { id, f: o ? o.f : null, seq: [], q: "", flex: new Set(loadFlex()[id] || []) };
   if (o) {
     const F = o.f, S = F === "blue" ? "red" : "blue", ci = { F: { pick: 0, ban: 0 }, S: { pick: 0, ban: 0 } };
     const seq = DRAFT_SEQ.map(([T, kind]) => { const sd = T === "F" ? F : S, arr = (kind === "pick" ? (sd === "blue" ? o.bp : o.rp) : (sd === "blue" ? o.bb : o.rb)) || []; const k = arr[ci[T][kind]++]; return k ? normChamp(k) : null; });
@@ -10632,7 +10741,8 @@ function mhDoEdit(id) {
 function mhDoCancel() { const id = _doEdit && _doEdit.id; _doEdit = null; if (id) mhRepaint(id); }
 function mhDoFirst(side) { if (!_doEdit) return; if (_doEdit.f !== side) { _doEdit.f = side; _doEdit.seq = []; } mhRepaint(_doEdit.id); }
 function mhDoTap(k) { if (!_doEdit || _doEdit.seq.length >= DRAFT_SEQ.length) return; _doEdit.seq.push(k || null); _doEdit.q = ""; mhRepaint(_doEdit.id); }
-function mhDoUndo() { if (!_doEdit) return; _doEdit.seq.pop(); mhRepaint(_doEdit.id); }
+function mhDoUndo() { if (!_doEdit) return; const k = _doEdit.seq.pop(); if (k && _doEdit.flex) _doEdit.flex.delete(k); mhRepaint(_doEdit.id); }
+function mhDoFlex(k) { const ed = _doEdit; if (!ed || !k) return; ed.flex = ed.flex || new Set(); if (ed.flex.has(k)) ed.flex.delete(k); else ed.flex.add(k); mhRepaint(ed.id); }
 function mhDoSearch(v) { if (!_doEdit) return; _doEdit.q = v; const g = document.getElementById("do-grid"); if (g) g.innerHTML = doBanGridHtml(); }
 function doBanGridHtml() {
   const ed = _doEdit, e = ed && doGame(ed.id); if (!e) return "";
@@ -10648,6 +10758,9 @@ function mhDoSave() {
   DRAFT_SEQ.forEach(([T, kind], i) => { const sd = T === "F" ? F : S, k = ed.seq[i] || null; (kind === "pick" ? (sd === "blue" ? o.bp : o.rp) : (sd === "blue" ? o.bb : o.rb)).push(k); });
   if (o.bp.filter(Boolean).length !== 5 || o.rp.filter(Boolean).length !== 5) return;
   const m = loadManualOrders(); m[e.id] = o; saveManualOrders(m);
+  // Flex tags as you left them in the editor (only this game's picks).
+  { const f = loadFlex(), picked = new Set([...o.bp, ...o.rp].filter(Boolean)), keep = [...(ed.flex || [])].filter(k => picked.has(k));
+    if (JSON.stringify((f[e.id] || []).slice().sort()) !== JSON.stringify(keep.slice().sort())) { if (keep.length) f[e.id] = keep; else delete f[e.id]; saveFlex(f); } }
   _doEdit = null; mhRepaint(e.id);
   if ((document.getElementById("mh-need") || {}).value === "order") setTimeout(() => mhNextOrder(true), 350);
 }
@@ -10703,12 +10816,18 @@ function mhDoEditorHtml(e) {
     const F = ed.f, S = F === "blue" ? "red" : "blue", sideOf = i => DRAFT_SEQ[i][0] === "F" ? F : S, k = ed.seq.length;
     const cell = i => {
       const kind = DRAFT_SEQ[i][1], sd = sideOf(i), v = ed.seq[i];
+      if (i < k && kind === "pick" && v) {
+        // Tap a pick to mark it flex; dashed = played in more than one role (its side's first three picks).
+        const on = !!(ed.flex && ed.flex.has(v)), nth = ed.seq.slice(0, i).filter((x, j) => DRAFT_SEQ[j][1] === "pick" && sideOf(j) === sd).length, sug = !on && nth < 3 && champMultiRole(v);
+        return `<button class="do-pick${on ? " on" : ""}${sug ? " sug" : ""}" style="border-color:${col(sd)};" title="${on ? "flex \u00B7 tap to unmark" : "tap to mark it a flex pick"}" onclick="mhDoFlex('${v}')">${drEsc(champDisplay(v))}${on ? " \u21C4" : ""}</button>`;
+      }
       if (i < k) return `<span class="${kind === "ban" ? "do-ban" : "do-pick"}" style="border-color:${col(sd)};${v ? "" : "opacity:.45;"}">${v ? drEsc(champDisplay(v)) : "skipped"}</span>`;
       if (i === k) return `<span class="do-pick" style="border-color:${col(sd)};border-style:dashed;color:var(--muted);">${kind}…</span>`;
       return "";
     };
     const row = (label, from, to) => { const c = []; for (let i = from; i <= to; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
     h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
+    if (k > 6) h += `<div style="font-size:10.5px;color:var(--muted);">Tap a pick to mark it flex (\u21C4); dashed ones were played in more than one role.</div>`;
     if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="mhDoUndo()">Undo</button>`;
     if (k < DRAFT_SEQ.length) {
       const [T, kind] = DRAFT_SEQ[k], sd = T === "F" ? F : S;
@@ -13756,7 +13875,11 @@ function dsCtxFor(M, reads, A, B) {
   const today = new Date().toISOString().slice(0, 10);
   const g = { date: today, league: ra.league || rb.league || "", blue_team: ra.name, red_team: rb.name, blue: ra.players, red: rb.players, champs: null };
   const unavailable = new Set(String(_sb.bans || "").split(",").map(x => x.trim()).filter(Boolean).map(x => LAB.champKey(x)).filter(Boolean));
-  return { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, pools: dsPools(), players: { blue: ra.players, red: rb.players }, date: today,
+  // Options at each step: the champions played in that role across the leagues
+  // lately, the same as the model's marks. Never a player's own pool: how often
+  // a player has played a champion isn't taken as being better on it.
+  const R = ldRolePools() || [], roleLists = [0, 1, 2, 3, 4].map(i => rolePoolOf(R, i, today).slice());
+  return { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, roleLists, players: { blue: ra.players, red: rb.players }, date: today,
     z0: reads ? 0 : engLogit(M.base.predict(g)), unavailable };
 }
 async function draftSearchGo() {
@@ -13832,7 +13955,7 @@ function draftSearchCardHtml() {
   return `<div class="card"><div style="font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.05em;margin-bottom:6px;">BEST DRAFT \u00B7 FULL SEARCH</div>
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;"><span class="tiny muted">Picks first:</span>${btn("blue")}${btn("red")}
       <button class="btn btn-primary" style="font-size:11px;padding:3px 11px;margin-left:auto;" onclick="draftSearchGo()" ${_dsBusy ? "disabled" : ""}>${_dsBusy ? "Searching\u2026" : "Search"}</button></div>
-    <div class="tiny muted" style="margin-bottom:8px;line-height:1.5;">Every ban and pick, each team taking the option that ends best for it when the rest of the draft is played out. On the matchups-and-synergy model (${M.n.toLocaleString()} 2027 game${M.n === 1 ? "" : "s"}${small}) plus player ratings; each player limited to his champions in that role over the last 400 days. "Bans" above count as unavailable (Fearless). Percentages are ${drEsc(A)}'s chance at the end of the draft.</div>
+    <div class="tiny muted" style="margin-bottom:8px;line-height:1.5;">Every ban and pick, each team taking the option that ends best for it when the rest of the draft is played out. On the matchups-and-synergy model (${M.n.toLocaleString()} 2027 game${M.n === 1 ? "" : "s"}${small}) plus player ratings; the options in each role are the champions played there across the leagues lately (no player pools). "Bans" above count as unavailable (Fearless). Percentages are ${drEsc(A)}'s chance at the end of the draft.</div>
     ${body}</div>`;
 }
 function dsCtxPlayers(side, r) { const ro = labApi.roster(side === "blue" ? r.A : r.B); return ro ? ro.players : []; }
@@ -13998,8 +14121,8 @@ function renderBookmarks() {
 }
 // ── Draft engine (drafting stages 3 and 4, and the model's pick marks) ───────
 // Runs on the Model Lab's matchups-and-synergy model (2027 official games only,
-// plus player ratings) and on each player's champion pool (his champions in that
-// role over the last 400 days). A pick is valued against the counter the other
+// plus player ratings). The options at each step are the champions played in that
+// role across the leagues lately, never a player's own pool. A pick is valued against the counter the other
 // team could still make in the same role, so a blind pick that can be answered
 // costs what the answer takes back. Bans take away the other team's best option.
 // The full search plays every candidate out to the end of the draft with both
@@ -14023,10 +14146,9 @@ function poolAdd(pools, g) {
     const x = P[i].get(c) || { n: 0, last: "" }; x.n++; if (String(g.date) > x.last) x.last = String(g.date); P[i].set(c, x);
   }
 }
-// The model's marks leave player comfort out: the options at each step are the
-// champions being played in that role across the leagues lately (weighted to
-// the last few months), not the ones that player knows. The draft search keeps
-// the player's own pool.
+// The model's marks and the draft search leave player comfort out: the options at
+// each step are the champions being played in that role across the leagues
+// lately (weighted to the last few months), not the ones that player knows.
 const ROLE_HALF_DAYS = 60, MARK_TOP = 12, MARK_OPP = 6;
 function rolePoolAdd(R, g) {
   if (!g || !g.champs) return;
@@ -14048,7 +14170,7 @@ function rolePoolOf(R, i, date) {
   return list;
 }
 // Options for one slot: the role's (for marks) or the player's (for the search).
-function engOptions(ctx, side, i) { return ctx.roles ? rolePoolOf(ctx.roles, i, ctx.date) : poolOf(ctx.pools, ctx.players[side][i], i, ctx.date); }
+function engOptions(ctx, side, i) { return ctx.roleLists ? ctx.roleLists[i] : ctx.roles ? rolePoolOf(ctx.roles, i, ctx.date) : poolOf(ctx.pools, ctx.players[side][i], i, ctx.date); }
 function poolOf(pools, pl, i, date) {
   const P = pools.get(pl); if (!P) return [];
   const cut = new Date(Date.parse(date) - POOL_DAYS * 864e5).toISOString().slice(0, 10);
@@ -22316,7 +22438,7 @@ function skData(year) {
   const L = drLabLookup();
   let rows = []; try { rows = draftRecordRows().rows; } catch (e) {}
   const you = new Map(rows.filter(r => r.side).map(r => [r.e.id, r.side]));
-  const fsStore = loadFirstSel(), fsc = loadFsChoice();
+  const fsStore = loadFirstSel(), fsc = loadFsChoice(), flexStore = loadFlex();
   const G = [];
   for (const e of loadAllGameData()) {
     if (e.isStandaloneBet || (e.actualWinner !== "blue" && e.actualWinner !== "red") || !e.date) continue;
@@ -22330,8 +22452,20 @@ function skData(year) {
     try { const c = fsChooserOf(e, fsStore); if (c) { fsSide = c.side; took = fsTookOf(e, c.side, o && o.f, fsc); } } catch (err) {}
     const bk = teamKey(e.blueTeam), rk = teamKey(e.redTeam);
     let hb = null, hr = null; try { hb = teamHomeLeagueAll(e.blueTeam); hr = teamHomeLeagueAll(e.redTeam); } catch (err) {}
+    // Your flex tags, by the side that picked each one, with its place in that
+    // side's picks (0-4 by the pick order; -1 when there's no order).
+    let flex = null; const ft = flexStore[e.id];
+    if (ft && ft.length) {
+      flex = { blue: [], red: [] };
+      const kb = (e.champions?.blue || []).map(c => normChamp(c)), kr = (e.champions?.red || []).map(c => normChamp(c));
+      for (const k0 of ft) {
+        const k = normChamp(k0) || k0, sd = kb.includes(k) ? "blue" : kr.includes(k) ? "red" : null; if (!sd) continue;
+        const P = o ? ((sd === "blue" ? o.bp : o.rp) || []).map(x => normChamp(x)) : [];
+        flex[sd].push({ k, n: P.indexOf(k) });
+      }
+    }
     G.push({ e, date: String(e.date).slice(0, 10), bk, rk, win: e.actualWinner, pre, src: { you: you.get(e.id) || null, judge },
-             gnum: Number(e.gameNumber) || 0, fo: o && o.f || null, fsSide, took, hb, hr, players: e.players || {} });
+             gnum: Number(e.gameNumber) || 0, fo: o && o.f || null, fsSide, took, hb, hr, players: e.players || {}, flex });
   }
   return G;
 }
@@ -22444,7 +22578,7 @@ function skLuck(G) {
 }
 function skHtml(year) {
   const sig = year + "|" + dataScope() + "|" + _allGamesKey + "|" + (localStorage.getItem(ANNOTATIONS_KEY) || "").length + "|" + (window.labApi && labApi.ready() && labApi.runStamp ? labApi.runStamp() : "n")
-    + "|" + (localStorage.getItem(FS_KEY) || "").length + "|" + (localStorage.getItem(FS_CHOICE_KEY) || "").length;
+    + "|" + (localStorage.getItem(FS_KEY) || "").length + "|" + (localStorage.getItem(FS_CHOICE_KEY) || "").length + "|" + (localStorage.getItem(FLEX_KEY) || "").length;
   if (_skCache && _skCache.sig === sig) return _skCache.html;
   const G = skData(year);
   const A = { you: skAnalyse(G, "you"), judge: skAnalyse(G, "judge") }, Lk = skLuck(G);
@@ -22481,6 +22615,27 @@ function skHtml(year) {
           + ansLine("they took red side", "side", "red", [["first", "picked first"], ["second", "picked second"]]);
         return `<div style="font-size:12px;line-height:1.7;margin-top:6px;">With First Selection (${ch.length} games): ${[["first pick", "took first pick"], ["second pick", "took second pick"], ["blue", "took blue side"], ["red", "took red side"]].map(([t, l]) => { const [n, w, e] = by(t); return n ? `${l} ${n}× (won ${w}, ${sg(w - e)} vs expected)` : ""; }).filter(Boolean).join(" · ")}</div>`
           + (answers ? `<div style="font-size:12px;line-height:1.7;margin-top:4px;"><span style="color:var(--muted);">The team answering, wins against expected</span>${answers}</div>` : ""); })());
+  h += sec("How good are flex picks, actually?", "Games where you tagged a flex pick (in Match history or Tap the draft), for the team that flexed: its wins against what the player model expected before the draft, and how often it won the draft by your reads and by the judge. Early = among that team's first three picks. For comparison, the teams in games with a pick order entered and no flex tag. Tagging stays yours; nothing is tagged for you.",
+    (() => {
+      const fx = [], nf = [];
+      for (const g of G) for (const sd of ["blue", "red"]) {
+        const row = { won: g.win === sd, exp: g.pre == null ? 0.5 : sd === "blue" ? g.pre : 1 - g.pre,
+                      you: g.src.you ? g.src.you === sd : null, judge: g.src.judge ? g.src.judge === sd : null };
+        const tags = g.flex ? g.flex[sd] : null;
+        if (tags && tags.length) fx.push({ ...row, early: tags.some(t => t.n >= 0 && t.n < 3), known: tags.some(t => t.n >= 0), tags });
+        else if (g.fo) nf.push(row);
+      }
+      if (!fx.length) return `<span style="color:var(--muted);">No flex picks tagged yet.</span>`;
+      const sum = L => { const yj = L.filter(x => x.you != null), jj = L.filter(x => x.judge != null);
+        return { n: L.length, w: L.filter(x => x.won).length, e: L.reduce((a, x) => a + x.exp, 0), yd: yj.filter(x => x.you).length, yn: yj.length, jd: jj.filter(x => x.judge).length, jn: jj.length }; };
+      const line = (label, S) => S.n ? `<div>${label}: <b>${S.n}</b> (won ${S.w}, ${sg(S.w - S.e)} vs expected)${S.yn ? ` \u00B7 won the draft by your reads ${S.yd} of ${S.yn}` : ""}${S.jn ? ` \u00B7 by the judge ${S.jd} of ${S.jn}` : ""}</div>` : "";
+      const byC = new Map();
+      for (const x of fx) for (const t of x.tags) { const v = byC.get(t.k) || { n: 0, w: 0, e: 0 }; v.n++; if (x.won) v.w++; v.e += x.exp; byC.set(t.k, v); }
+      const top = [...byC].filter(([, v]) => v.n >= 2).sort((a, b) => b[1].n - a[1].n || b[1].w - a[1].w).slice(0, 6);
+      return `<div style="font-size:12px;line-height:1.7;">${line("Teams that flexed", sum(fx))}${line("Teams that didn't (pick order entered)", sum(nf))}
+        ${line("Early flex (first three picks)", sum(fx.filter(x => x.early)))}${line("Later flex only", sum(fx.filter(x => x.known && !x.early)))}
+        ${top.length ? `<div>Most flexed: ${top.map(([k, v]) => `<b>${drEsc(champDisplay(k))}</b> ${v.n}\u00D7 (won ${v.w}, ${sg(v.w - v.e)})`).join(" \u00B7 ")}</div>` : ""}</div>`;
+    })());
   h += sec("West vs East", "Games between a Western team (LEC, LCS/LTA, CBLOL) and an Eastern one (LCK, LPL, LCP), by home league: how often the West won the draft, and whether winning it turned into wins against what the player model expected.",
     two(R => R.westEast ? `<div style="font-size:12px;line-height:1.7;">West won the draft ${R.westEast.westDraft} of ${R.westEast.n} (${pc(R.westEast.westDraft / R.westEast.n)})${R.westEast.westDraft ? `<br>…and then won ${R.westEast.westDraftWon} of ${R.westEast.westDraft} (${sg(R.westEast.westDraftWon - R.westEast.westDraftExp)} vs expected)` : ""}</div>` : few));
   h += sec("Game 1 against later games", "Whether the drafts that win line up with the pre-draft favourite more in Game 1 (prep) than later in a series, and each team's record by game number against expected (is the prep all in Game 1?).",
