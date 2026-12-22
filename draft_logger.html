@@ -2875,7 +2875,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.18-b330";
+const BUILD_VERSION = "2026.12.21-b331";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -10887,9 +10887,12 @@ function loadFirstSel() { try { return JSON.parse(localStorage.getItem(FS_KEY) |
 function saveFirstSel(f) { localStorage.setItem(FS_KEY, JSON.stringify(f)); try { requestSync(); } catch (e) {} }
 // What the team with the choice took: the side, or the pick order (which can
 // mean picking second). Neither follows from who picked first, so you enter it.
-const FS_CHOICE_KEY = "draftlogger_first_selection_choice_v1";   // synced: { gameId: "side" | "order" }
+const FS_CHOICE_KEY = "draftlogger_first_selection_choice_v1";   // synced: { gameId: "side" | "order" | "unknown" }
 function loadFsChoice() { try { return JSON.parse(localStorage.getItem(FS_CHOICE_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function fsChoiceOf(e, store) { const v = (store || loadFsChoice())[e.id]; return v === "side" || v === "order" ? v : null; }
+// "Couldn't tell" (the VOD cut it off, say): the game is left out of the First
+// Selection stats, guesses included, and is done as far as the queue goes.
+function fsUnknown(e, store) { return (store || loadFsChoice())[e.id] === "unknown"; }
 function setFsChoice(id, v) {
   const st = loadFsChoice();
   if (st[id] === v) delete st[id]; else st[id] = v;
@@ -10903,7 +10906,7 @@ function fsTook(chooser, first) { return !chooser || !first ? null : chooser ===
 // pick order nearly always means). Only when you haven't answered does it go
 // by who picked first.
 function fsTookOf(e, side, first, store) {
-  if (!side) return null;
+  if (!side || fsUnknown(e, store)) return null;
   const ch = fsChoiceOf(e, store);
   if (ch === "side") return "side";
   if (ch === "order") return first && first !== side ? "second pick" : "first pick";
@@ -10954,11 +10957,12 @@ function mhFirstSelHtml(e) {
   const veiled = c && (c.how === "rule" || (c.how === "lp" && Number(e.gameNumber) > 1)) && !spoilersOn();
   if (veiled) c = null;
   const btn = (side, label) => `<button onclick="mhFirstSel('${id}','${side}')" class="${c && c.side === side ? "on" : ""} ${side === "blue" ? "b" : "r"}">${label}</button>`;
-  const ch = fsChoiceOf(e);
+  const ch = fsChoiceOf(e), unk = fsUnknown(e);
   const team = s => s === "blue" ? e.blueTeam : e.redTeam, other = s => s === "blue" ? "red" : "blue";
-  const chBtn = (v, label) => `<button onclick="mhFsChoice('${id}','${v}')" class="${ch === v ? "on" : ""}">${label}</button>`;
+  const chBtn = (v, label) => `<button onclick="mhFsChoice('${id}','${v}')" class="${ch === v || (v === "unknown" && unk) ? "on" : ""}">${label}</button>`;
   let took = "";
-  if (c && ch) {
+  if (unk) took = `<span style="color:var(--muted);">Couldn't tell: left out of the First Selection stats, and done for the rewatch queue.</span>`;
+  else if (c && ch) {
     const me = c.side, them = other(me), pos = s => !o ? "" : o.f === s ? "first" : "second";
     took = ch === "side"
       ? `${team(me)} took <b>${me} side</b>${o ? `; ${team(them)} then picked ${pos(them)}` : ""}.`
@@ -10967,7 +10971,7 @@ function mhFirstSelHtml(e) {
   return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">First Selection: who had the choice?${c && c.how === "rule" ? " (the previous game's loser; tap to change)" : c && c.how === "lp" ? " (from Leaguepedia; tap to change)" : veiled ? " (filled in; hidden while winners are hidden, since it names the previous game's loser)" : ""}</div>
     <div class="mh-draft">${btn("blue", e.blueTeam)}${btn("red", e.redTeam)}</div>
     <div style="font-size:11px;color:var(--muted);margin:6px 0 4px;">What did they choose?</div>
-    <div class="mh-draft">${chBtn("order", "Pick order")}${chBtn("side", "Side")}</div>
+    <div class="mh-draft">${chBtn("order", "Pick order")}${chBtn("side", "Side")}${chBtn("unknown", "Couldn't tell")}</div>
     ${took ? `<div style="font-size:11px;margin-top:4px;">${took}</div>` : ""}`;
 }
 
@@ -10982,7 +10986,7 @@ function resultUnsure(e) { return !!(e.isBulkImport && e.actualWinner && (!e.win
 function mhCheckReasons(e, ctx) {
   const out = [];
   if (resultUnsure(e)) out.push("result");
-  if (seasonEditable(e) && (e.actualWinner === "blue" || e.actualWinner === "red") && (!fsChooserOf(e, ctx.fs) || !fsChoiceOf(e, ctx.fsc))) out.push("fs");
+  if (seasonEditable(e) && (e.actualWinner === "blue" || e.actualWinner === "red") && !fsUnknown(e, ctx.fsc) && (!fsChooserOf(e, ctx.fs) || !fsChoiceOf(e, ctx.fsc))) out.push("fs");
   return out;
 }
 function mhResultCheckHtml(e) {
@@ -11002,7 +11006,7 @@ function gameNeeds(e, ctx) {
   const out = [];
   if (Object.keys((ctx.reviews[e.id]) || {}).length < 10) out.push("ranks");
   if (!ctx.close[e.id]) out.push("closeness");
-  if (!fsChooserOf(e, ctx.fs) || !fsChoiceOf(e, ctx.fsc)) out.push("First Selection");
+  if (!fsUnknown(e, ctx.fsc) && (!fsChooserOf(e, ctx.fs) || !fsChoiceOf(e, ctx.fsc))) out.push("First Selection");
   return out;
 }
 
@@ -24066,7 +24070,7 @@ function scoutReportData(k, since) {
   // First Selection: in the games where this team had it, what it took.
   const fs = { n: 0, firstPick: 0, secondPick: 0, sideBlue: 0, sideRed: 0, unknown: 0, w: 0 };
   for (const e of games) {
-    const c = fsChooserOf(e); if (!c || c.side !== sideOf(e)) continue;
+    const c = fsChooserOf(e); if (!c || c.side !== sideOf(e) || fsUnknown(e)) continue;
     fs.n++; if (e.actualWinner === sideOf(e)) fs.w++;
     const o = draftOrderOf(e), took = fsTookOf(e, c.side, o && o.f);
     if (took === "first pick") fs.firstPick++; else if (took === "second pick") fs.secondPick++; else if (took === "side") { if (sideOf(e) === "blue") fs.sideBlue++; else fs.sideRed++; } else fs.unknown++;
