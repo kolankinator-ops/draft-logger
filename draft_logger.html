@@ -1812,6 +1812,7 @@ details.mp-old>summary span{font-size:11px}
       <option value="g1pres">Game 1 presence</option>
       <option value="side">Side bias</option>
       <option value="flex">Most flexed</option>
+      <option value="myrating">Your ratings</option>
       <option value="alpha">A–Z</option>
     </select>
   </div>
@@ -1913,6 +1914,11 @@ details.mp-old>summary span{font-size:11px}
   <div style="font-size:15px;font-weight:600;margin-bottom:6px;">Player stats</div>
   <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Each player's 2027 numbers from the recorder, as a percentile against the other players in his role (Baseball Savant style), with WAR layer 2 at the top. Up to three side by side. Feeds nothing.</div>
   <div id="ps-body"></div>
+</div>
+<div class="screen" id="screen-props">
+  <div style="font-size:15px;font-weight:600;margin-bottom:6px;">Props: first blood, tower, dragon…</div>
+  <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">Its own models and record, from the recorder's games; it never feeds the game-winner models and never bets. Each game is predicted from earlier games only, so the hit rate is honest. Kill and game-time props stay on the Model Lab's match cards.</div>
+  <div id="props-body"></div>
 </div>
 <div class="screen" id="screen-disagree">
   <div style="font-size:15px;font-weight:600;margin-bottom:6px;">Where you and the model disagree</div>
@@ -2875,7 +2881,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.21-b331";
+const BUILD_VERSION = "2026.12.24-b335";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -7182,6 +7188,45 @@ function champDraftStats(pool) {
   }
   return { G, G1, m };
 }
+// Your game ratings by champion: the ratings you gave the players on each
+// champion (as you gave them, before tags), over the games the Champions page
+// is filtered to. "vs usual" compares each rating with that player's own
+// average across all your ratings, so a champion that only great players pick
+// doesn't look good just for that. Display only: no model reads this.
+let _champRateCache = null;
+function champRatingStats(pool, roleFilter) {
+  const reviews = loadReviews(), games = pool || loadAllGameData();
+  const key = (pool ? pool.length : "all") + "|" + roleFilter + "|" + (localStorage.getItem(REVIEWS_KEY) || "").length + "|" + _allGamesKey;
+  if (_champRateCache && _champRateCache.key === key) return _champRateCache.m;
+  const usual = new Map();
+  for (const ranks of Object.values(reviews || {})) for (const [n, r] of Object.entries(ranks || {})) {
+    const v = Number(r); if (!v) continue; const c = canonPlayer(n), u = usual.get(c) || { s: 0, n: 0 }; u.s += v; u.n++; usual.set(c, u);
+  }
+  const m = new Map();
+  for (const e of games) {
+    const rv = reviews[e.id]; if (!rv) continue;
+    for (const sd of ["blue", "red"]) (e.players?.[sd] || []).forEach((pn, i) => {
+      if (!pn || i > 4 || (roleFilter !== "all" && ROLES[i] !== roleFilter)) return;
+      const v = Number(rv[pn]); if (!v) return;
+      const ch = normChamp(e.champions?.[sd]?.[i] || ""); if (!ch) return;
+      const x = m.get(ch) || { n: 0, s: 0, tens: 0, dv: 0, dn: 0 };
+      x.n++; x.s += v; if (v >= 10) x.tens++;
+      const u = usual.get(canonPlayer(pn)); if (u && u.n >= 3) { x.dv += v - u.s / u.n; x.dn++; }
+      m.set(ch, x);
+    });
+  }
+  _champRateCache = { key, m };
+  return m;
+}
+function champRatingHtml(champId, m) {
+  const x = m && m.get(champId); if (!x || !x.n) return "";
+  const dv = x.dn ? x.dv / x.dn : null;
+  return `<div style="background:var(--bg);border-radius:5px;padding:5px 8px;font-size:11px;margin-bottom:8px;">
+    <span style="color:var(--muted);">Your ratings</span>
+    <b style="float:right;">${(x.s / x.n).toFixed(1)}</b>
+    <div style="color:var(--muted);font-size:10px;">${x.n} rated${x.tens ? ` \u00B7 ${x.tens} ten${x.tens === 1 ? "" : "s"}` : ""}${dv != null ? ` \u00B7 <span style="color:${dv > 0.25 ? "var(--green)" : dv < -0.25 ? "#ff4d5e" : "var(--muted)"};">${dv >= 0 ? "+" : "\u2212"}${Math.abs(dv).toFixed(1)}</span> vs those players' usual` : ""}</div>
+  </div>`;
+}
 function champDraftStripHtml(champId, ds) {
   const d = ds && ds.m[champId];
   if (!ds || !ds.G || !d || (!d.p && !d.b)) return "";
@@ -7217,6 +7262,7 @@ function renderChampions() {
   const { champMap, matchupMap, crossMap } = buildChampionData(pool);
   const poolGames = champPoolGameCount(pool);
   const draftStats = champDraftStats(pool);
+  const ratingStats = champRatingStats(pool, _champRoleFilter);
 
   // Seed with the full roster so champions nobody picked still appear. The list
   // was built from the data alone, which meant "not picked" and "doesn't exist"
@@ -7284,6 +7330,11 @@ function renderChampions() {
       case "flex": {
         const fl = ([, d]) => champTotals(d, roleFilter).roleSpread;
         return fl(b) - fl(a) || kb.total - ka.total;
+      }
+      case "myrating": {
+        // Your average rating, 3+ rated games first; then by how many.
+        const g = id => { const x = ratingStats.get(id); return x && x.n >= 3 ? x.s / x.n : -1; };
+        return g(b[0]) - g(a[0]) || ((ratingStats.get(b[0]) || {}).n || 0) - ((ratingStats.get(a[0]) || {}).n || 0);
       }
       case "alpha":    return champDisplay(a[0]).localeCompare(champDisplay(b[0]));
       default:         return kb.total - ka.total;
@@ -7405,7 +7456,7 @@ function renderChampions() {
         </div>`;
       })();
 
-    const _swingStrip = champTypeCtlHtml(champId) + champDraftStripHtml(champId, draftStats) + swingHtml;   // placed above the role cards
+    const _swingStrip = champTypeCtlHtml(champId) + champDraftStripHtml(champId, draftStats) + champRatingHtml(champId, ratingStats) + swingHtml;   // placed above the role cards
     const roleCards = roles.map(([role, rd]) => {
       // Keep the numeric value for the colour thresholds and a formatted string
       // for display — conflating the two silently broke both.
@@ -8088,12 +8139,15 @@ function setGameRanks(entryId, ranks) {
 }
 
 // Players page filter: "all", a tournament ("t:Worlds|2026" — one league or
-// event in one year) or a league across every year ("l:LCK").
+// event in one year), a split ("s:LCK|2026|from|to"), a split's playoffs
+// ("p:LCK|2026|from|to": its playoff and finals games, the same stage rule as
+// the summer playoffs view) or a league across every year ("l:LCK").
 function profileFilterMatch(e, f) {
   if (!f || f === "all") return true;
   const lg = resolveLeague(e.league || "") || e.league || "";
   if (f.startsWith("t:")) { const [l, y] = f.slice(2).split("|"); return lg === l && String(e.date || "").slice(0, 4) === y; }
   if (f.startsWith("s:")) { const [l, , a, b] = f.slice(2).split("|"); const d = String(e.date || "").slice(0, 10); return lg === l && d >= a && d <= b; }
+  if (f.startsWith("p:")) { const [l, , a, b] = f.slice(2).split("|"); const d = String(e.date || "").slice(0, 10); return lg === l && d >= a && d <= b && summerPlayoffGame(e, lg); }
   if (f.startsWith("l:")) return lg === f.slice(2);
   return e.league === f;                       // older saved value: a raw league name
 }
@@ -8112,18 +8166,27 @@ function profileFilterOptions(entries, reviews, cur) {
     lgs.add(lg);
   }
   const opt = (v, t) => `<option value="${v}" ${v === cur ? "selected" : ""}>${t}</option>`;
-  const ratedIn = (a, b, lg) => entries.filter(e => rankedIds.has(e.id) && (resolveLeague(e.league || "") || e.league) === lg
-    && String(e.date || "").slice(0, 10) >= a && String(e.date || "").slice(0, 10) <= b).length;
+  const ratedIn = (a, b, lg, po) => entries.filter(e => rankedIds.has(e.id) && (resolveLeague(e.league || "") || e.league) === lg
+    && String(e.date || "").slice(0, 10) >= a && String(e.date || "").slice(0, 10) <= b && (!po || summerPlayoffGame(e, lg))).length;
   const sorted = [...tours.values()].sort((a, b) => (a.last < b.last ? 1 : -1));
+  // Each tournament, then its splits and each split's playoffs (a league with
+  // one split gets its playoffs straight under it). International events have
+  // no playoffs line. `items` is the same list for the awards overview.
+  const items = [];
+  for (const t of sorted) {
+    items.push({ v: "t:" + t.k, label: `${t.lg} ${t.y}`, n: t.n, y: t.y, depth: 0 });
+    const sp = leagueSplits(t.lg, t.y), intl = isInternationalGame({ league: t.lg });
+    const list = sp.length ? sp.slice().reverse() : [];
+    for (const x of list) {
+      if (sp.length > 1) { const n = ratedIn(x.from, x.to, t.lg); if (n) items.push({ v: `s:${t.lg}|${t.y}|${x.from}|${x.to}`, label: `${t.lg} ${t.y} \u00B7 ${x.name} (${x.span})`, n, y: t.y, depth: 1 }); }
+      if (!intl) { const n = ratedIn(x.from, x.to, t.lg, true); if (n) items.push({ v: `p:${t.lg}|${t.y}|${x.from}|${x.to}`, label: `${t.lg} ${t.y} \u00B7 ${sp.length > 1 ? x.name + " playoffs" : "Playoffs"}`, n, y: t.y, depth: sp.length > 1 ? 2 : 1 }); }
+    }
+  }
+  const ind = d => d ? "\u00A0\u00A0".repeat(d) + "\u21B3 " : "";
   const html = opt("all", "All games")
-    + `<optgroup label="Tournaments">` + sorted.map(t => {
-          const sp = leagueSplits(t.lg, t.y);
-          const splits = sp.length > 1 ? sp.map(x => [x, ratedIn(x.from, x.to, t.lg)]).filter(([, n]) => n).reverse()
-            .map(([x, n]) => opt(`s:${t.lg}|${t.y}|${x.from}|${x.to}`, `\u00A0\u00A0\u21B3 ${t.lg} ${t.y} \u00B7 ${x.name} (${x.span}) (${n})`)).join("") : "";
-          return opt("t:" + t.k, `${t.lg} ${t.y} (${t.n})`) + splits;
-        }).join("") + `</optgroup>`
+    + `<optgroup label="Tournaments">` + items.map(i => opt(i.v, `${ind(i.depth)}${i.label} (${i.n})`)).join("") + `</optgroup>`
     + `<optgroup label="Leagues, every year">` + [...lgs].sort().map(l => opt("l:" + l, l)).join("") + `</optgroup>`;
-  return { html, newest: sorted.length ? "t:" + sorted[0].k : "all" };
+  return { html, items, newest: sorted.length ? "t:" + sorted[0].k : "all" };
 }
 
 // ── Team ratings: each team's five starters' average ratings, added up ───────
@@ -8250,7 +8313,7 @@ function renderTeamRatings() {
   // Awards for one tournament or split: the same MVP, LVP, all-league teams and
   // Finals MVP as the Players page.
   if (awardsBox) {
-    const one = _trFilter.startsWith("t:") || _trFilter.startsWith("s:");
+    const one = _trFilter.startsWith("t:") || _trFilter.startsWith("s:") || _trFilter.startsWith("p:");
     const tName = (sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : "").replace(/\s*\(\d+\)$/, "").replace(/^[\s ↳]+/, "");
     let h = "";
     if (one) { try { h = awardsHtml(_trFilter, reviews, tName) + finalsMvpHtml(_trFilter, reviews, tName); } catch (e) { h = ""; } }
@@ -12909,15 +12972,39 @@ function playerTeamChipsHtml(name) {
 
 // Your MVP, LVP, all-league teams for one tournament or split, from the
 // players you've ranked in enough of it. Shared by the Players and Teams pages.
-function awardsHtml(filter, reviews, tName) {
+function awardsOverviewHtml(entries, reviews) {
+  const items = (profileFilterOptions(entries, reviews, "all").items || []);
+  if (!items.length) return "";
+  const years = [...new Set(items.map(i => i.y))].sort().reverse();
+  const yr = _awYear && years.includes(_awYear) ? _awYear : years[0];
+  const rows = items.filter(i => i.y === yr).map(i => {
+    let A = null; try { A = awardsCore(i.v, reviews); } catch (e) {}
+    const nm = a => a.join(" / "), v = n => A.ratingCache.get(n).rawAvg.toFixed(2);
+    const res = A ? `\u{1F3C6} <b>${drEsc(nm(A.mvps))}</b> ${v(A.mvps[0])}${A.lvps.length ? ` \u00B7 \u{1F5D1} ${drEsc(nm(A.lvps))} ${v(A.lvps[0])}` : ""}`
+      : `<span style="color:var(--muted);">not enough ranked yet</span>`;
+    return `<div onclick="awardsOpen('${drEsc(i.v)}')" style="cursor:pointer;padding:6px 0 6px ${i.depth * 12}px;border-top:1px solid var(--border);font-size:12.5px;line-height:1.5;">
+      <div>${i.depth ? "\u21B3 " : ""}<b>${drEsc(i.label)}</b> <span style="color:var(--muted);font-size:11px;">${i.n} ranked</span></div><div>${res}</div></div>`;
+  }).join("");
+  const pick = years.length > 1 ? `<span style="float:right;font-weight:400;">${years.map(y => `<button class="standings-tab${y === yr ? " active" : ""}" style="font-size:11px;padding:2px 8px;" onclick="_awYear='${y}';renderPlayerProfiles()">${y}</button>`).join(" ")}</span>` : "";
+  return `<div class="card" style="margin-bottom:12px;border-color:var(--yellow);"><div style="font-size:11px;font-weight:700;color:var(--yellow);letter-spacing:.06em;text-transform:uppercase;">\u{1F3C6} Your awards ${yr}${pick}</div>
+    ${rows}<div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Each tournament, split and playoffs you've ranked games in. Tap one for its MVP, LVP and the best and worst at each position.</div></div>`;
+}
+let _awYear = null;
+function awardsOpen(v) {
+  const sel = document.getElementById("profile-league-filter"); if (!sel) return;
+  sel.value = v; if (sel.value !== v) return;
+  sel.dispatchEvent(new Event("change"));
+  try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) {}
+}
+// Who wins: the MVP(s), the best at each position, the LVP(s) and the worst at
+// each position, among the players who qualify (see the bar below).
+function awardsCore(filter, reviews) {
   const entries = ratedGames().filter(entryInScope);
   const roleMap = canonRoleMap();
   const ratingCache = new Map();
   for (const name of reviewsByPlayer(reviews).keys()) { const r = playerImpactRating(name, filter, entries, reviews); if (r) ratingCache.set(name, r); }
   const players = [...ratingCache.keys()].sort((a, b) => ratingCache.get(b).rawAvg - ratingCache.get(a).rawAvg);
-  if (!players.length) return "";
-  const impactColor = avg => avg >= 7.5 ? "var(--green)" : avg >= 5 ? "var(--yellow)" : "#ff4d5e";
-  let mvpHtml = "";
+  if (!players.length) return null;
     const most = Math.max(...players.map(n => ratingCache.get(n).games));
   const min = Math.max(2, Math.ceil(most * 0.4));
   // Teams play very different numbers of games in one event (play-in teams
@@ -12943,13 +13030,31 @@ function awardsHtml(filter, reviews, tName) {
     return tg ? Math.max(2, Math.ceil(tg / 2)) : min;
   };
   const ok = players.filter(n => ratingCache.get(n).games >= barFor(n));
+  if (!ok.length) return null;
+  const cents = n => Math.round(ratingCache.get(n).rawAvg * 100);
+  const tiedWith = (list, n) => list.filter(x => cents(x) === cents(n));
+  const ROLES5 = ["top", "jungle", "mid", "bottom", "support"];
+  const inRole = role => ok.filter(x => (roleMap[x]?.role || "") === role);
+  const mvps = tiedWith(ok, ok[0]);
+  const team = ROLES5.map(role => { const r = inRole(role); if (!r.length) return null; return { role, names: tiedWith(r, r[0]), v: ratingCache.get(r[0]).rawAvg }; }).filter(Boolean);
+  let lvps = tiedWith(ok, ok[ok.length - 1]), worst = [];
+  if (ok.length >= 2 && !lvps.some(n => mvps.includes(n))) {
+    worst = ROLES5.map(role => {
+      const r = inRole(role); if (r.length < 2) return null;
+      const names = tiedWith(r, r[r.length - 1]);
+      if (names.includes(r[0])) return null;
+      return { role, names, v: ratingCache.get(r[r.length - 1]).rawAvg };
+    }).filter(Boolean);
+  } else lvps = [];
+  return { ratingCache, ok, mvps, team, lvps, worst };
+}
+function awardsHtml(filter, reviews, tName) {
+  const A = awardsCore(filter, reviews); if (!A) return "";
+  const { ratingCache, ok, mvps, team, lvps, worst } = A;
+  const impactColor = avg => avg >= 7.5 ? "var(--green)" : avg >= 5 ? "var(--yellow)" : "#ff4d5e";
+  let mvpHtml = "";
   if (ok.length) {
-    // Ties: anyone level with the top (or bottom) at the two decimals shown.
-    const cents = n => Math.round(ratingCache.get(n).rawAvg * 100);
-    const tiedWith = (list, n) => list.filter(x => cents(x) === cents(n));
     const and = a => a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
-    const ROLES5 = ["top", "jungle", "mid", "bottom", "support"];
-    const inRole = role => ok.filter(x => (roleMap[x]?.role || "") === role);
     const lab = role => (ROLE_ABBR[role] || role).toUpperCase();
     const gamesLine = names => names.length === 1 ? `${ratingCache.get(names[0]).games} games ranked`
       : `tied · ${names.map(n => `${n} ${ratingCache.get(n).games}g`).join(", ")}`;
@@ -12974,11 +13079,6 @@ function awardsHtml(filter, reviews, tName) {
         + (team.length ? ` ${teamTitle}: ${team.map(t => `${lab(t.role)} ${t.names.join("/")}`).join(", ")}.` : "");
     };
 
-    const mvps = tiedWith(ok, ok[0]);
-    const team = ROLES5.map(role => {
-      const r = inRole(role); if (!r.length) return null;
-      return { role, names: tiedWith(r, r[0]), v: ratingCache.get(r[0]).rawAvg };
-    }).filter(Boolean);
     window._mvpPost = postOf("MVP", mvps, team, "All-tournament team");
     mvpHtml = card({ color: "var(--yellow)", icon: "\u{1F3C6}", title: "MVP", names: mvps, v: ratingCache.get(mvps[0]).rawAvg,
       note: "players count once you've ranked half their team's games (2+)", team, teamTitle: "All-tournament team", postVar: "_mvpPost" });
@@ -12986,14 +13086,7 @@ function awardsHtml(filter, reviews, tName) {
     // The other end: lowest average among the same qualifying players, and
     // the lowest per position. A position needs two qualifiers and the
     // bottom can't be level with the top, so nobody is on both teams.
-    const lvps = tiedWith(ok, ok[ok.length - 1]);
-    if (ok.length >= 2 && !lvps.some(n => mvps.includes(n))) {
-      const worst = ROLES5.map(role => {
-        const r = inRole(role); if (r.length < 2) return null;
-        const names = tiedWith(r, r[r.length - 1]);
-        if (names.includes(r[0])) return null;
-        return { role, names, v: ratingCache.get(r[r.length - 1]).rawAvg };
-      }).filter(Boolean);
+    if (lvps.length) {
       window._lvpPost = postOf("LVP", lvps, worst, "Worst all-tournament team");
       mvpHtml += card({ color: "#ff4d5e", icon: "\u{1F5D1}", title: "LVP", names: lvps, v: ratingCache.get(lvps[0]).rawAvg,
         note: `lowest average of the ${ok.length} players who qualify`, team: worst, teamTitle: "Worst all-tournament team", postVar: "_lvpPost" });
@@ -13265,6 +13358,215 @@ function propOver(d, L) {
     return Math.max(0, 1 - cdf);
   }
   return null;
+}
+// ── Props page: first blood, tower, dragon, baron, inhibitor, dragon soul ────
+// Its own models and record, fed only by the recorder's per-minute team counts
+// (stat lines); nothing here feeds the game-winner models or bets. Every game
+// is predicted from earlier games only, then learned from, so the hit rate is
+// honest. Teams go by the recorder's codes; sides are the real ones.
+// What goes into each prop's chance for blue (one small logistic per prop):
+//   - blue side itself (learned),
+//   - the player model's chance before the draft (the Lab's, made before the game),
+//   - each team's own rate of getting it (fading, pulled toward 50% while thin),
+//   - for the early props, how much gold the draft usually has at 15 in the
+//     roles that matter (each champion's usual lead in that role, learned here
+//     from earlier games, counting for less while a champion has few),
+//   - the draft's own record on the prop: how often teams with each of its
+//     champions (in that role) got it, pulled toward 50% while a champion has
+//     few games, added up over the roles that matter.
+// `roles` = roles whose gold counts; `croles` = roles whose champions' records count.
+const PROP_FIRSTS = [
+  { id: "fb",   name: "First blood",     j: 1, roles: [0, 1, 2, 3, 4], croles: [0, 1, 2, 3, 4] },
+  { id: "ft",   name: "First tower",     j: 2, roles: [0, 1, 2, 3, 4], croles: [0, 1, 2, 3, 4] },
+  { id: "fd",   name: "First dragon",    j: 5, roles: [1, 2, 3, 4],    croles: [1, 2, 3, 4] },
+  { id: "fbar", name: "First baron",     j: 4, roles: [],              croles: [0, 1, 2, 3, 4] },
+  { id: "fi",   name: "First inhibitor", j: 3, roles: [],              croles: [0, 1, 2, 3, 4] },
+  { id: "soul", name: "Dragon soul",     soul: true, roles: [1, 2, 3, 4], croles: [1, 2, 3, 4] },
+];
+const PF_FROM = "2027-01-01", PF_PRIOR = [0, 0.5, 0.7, 0.4, 0.3];
+let _pfCache = null;
+// Who got it: "blue", "red", "none" (it never happened), or "tie" (both sides'
+// first one landed in the same minute, so the recorder can't tell).
+function pfOutcome(l, P) {
+  if (P.soul) {
+    const n = sd => ((l.drakes && l.drakes[sd]) || []).filter(t => !/elder/i.test(String(t))).length;
+    return n("blue") >= 4 ? "blue" : n("red") >= 4 ? "red" : "none";
+  }
+  for (const r of l.tl || []) { const b = r[1 + P.j] || 0, d = r[7 + P.j] || 0; if (b > 0 || d > 0) return b > 0 && d > 0 ? "tie" : b > 0 ? "blue" : "red"; }
+  return "none";
+}
+function pfRun() {
+  if (!_statLines || !_statLines.size) return null;
+  const ready = !!(window.labApi && labApi.ready());
+  const key = _statLines.size + ":" + (ready ? labApi.runStamp() : "x");
+  if (_pfCache && _pfCache.key === key) return _pfCache;
+  const pre = ready ? labApi.variantPreds("players") : null;
+  const byRiot = new Map(); for (const e of loadAllGameData()) { const r = gameRiotId(e); if (r) byRiot.set(String(r), e); }
+  const lines = [..._statLines.values()].filter(l => Array.isArray(l.tl) && l.tl.length && l.blue && l.red && (l.winner === "blue" || l.winner === "red"))
+    .sort((a, b) => (a.start || 0) - (b.start || 0));
+  const sg = z => 1 / (1 + Math.exp(-z)), lg = p => { const q = Math.min(Math.max(p, 0.02), 0.98); return Math.log(q / (1 - q)); };
+  const tend = Object.fromEntries(PROP_FIRSTS.map(P => [P.id, new Map()]));
+  const w = Object.fromEntries(PROP_FIRSTS.map(P => [P.id, PF_PRIOR.slice()]));
+  const rec = Object.fromEntries(PROP_FIRSTS.map(P => [P.id, { n: 0, hit: 0, base: 0, baseN: 0, cn: 0, chit: 0, ll: 0, tie: 0, none: 0 }]));
+  const ce = [0, 1, 2, 3, 4].map(() => new Map()), teams = new Map(), recent = [];
+  // champion records: crec[prop][role] = Map champ -> { n, k } (fading slowly)
+  const crec = Object.fromEntries(PROP_FIRSTS.map(P => [P.id, [0, 1, 2, 3, 4].map(() => new Map())]));
+  const tRate = (P, code) => { const x = tend[P.id].get(code); return x ? (x.k + 2) / (x.n + 4) : 0.5; };
+  // CB/CR: each side's champions by role (Lab keys).
+  const early = (CB, CR, roles) => {
+    let t = 0;
+    for (const r of roles) {
+      const ea = CB[r] && ce[r].get(CB[r]), eb = CR[r] && ce[r].get(CR[r]);
+      if (!ea || !eb) continue;
+      const m = Math.min(ea.n, eb.n); t += (ea.a - eb.a) / 1000 * m / (m + 5);
+    }
+    return t;
+  };
+  const cRate = (P, r, c) => { const x = c && crec[P.id][r].get(c); return x ? (x.k + 3) / (x.n + 6) : 0.5; };
+  const champRec = (P, CB, CR) => P.croles.reduce((t, r) => t + lg(cRate(P, r, CB[r])) - lg(cRate(P, r, CR[r])), 0);
+  const featsOf = (P, bCode, rCode, CB, CR, p0) => [1, lg(p0), lg(tRate(P, bCode)) - lg(tRate(P, rCode)), P.roles.length && CB ? early(CB, CR, P.roles) : 0, CB ? champRec(P, CB, CR) : 0];
+  const champsOf = l => [l.players.slice(0, 5).map(x => LAB.champKey((x && x.champ) || "") || null), l.players.slice(5, 10).map(x => LAB.champKey((x && x.champ) || "") || null)];
+  const feats = (P, l, p0) => { const [CB, CR] = champsOf(l); return featsOf(P, l.blue, l.red, CB, CR, p0); };
+  for (const l of lines) {
+    if (!Array.isArray(l.players) || l.players.length !== 10) continue;
+    const e = byRiot.get(String(l.id)), date = (l.start ? localDateStr(new Date(l.start)) : (e && String(e.date).slice(0, 10))) || "";
+    let p0 = e && pre ? pre.get(e.id) : null;
+    if (p0 != null && e && (teamKey(e.blueTeam) === teamKey(l.red) || teamKey(e.redTeam) === teamKey(l.blue))) p0 = 1 - p0;
+    if (p0 == null) p0 = 0.5;
+    const row = { date, blue: l.blue, red: l.red, league: l.league || "", props: {} };
+    for (const P of PROP_FIRSTS) {
+      const x = feats(P, l, p0), W = w[P.id], p = sg(W.reduce((t, v, i) => t + v * x[i], 0)), y = pfOutcome(l, P), R = rec[P.id];
+      row.props[P.id] = { p, y };
+      if (date >= PF_FROM) {
+        if (y === "tie") R.tie++; else if (y === "none") R.none++;
+        else {
+          const got = y === "blue" ? 1 : 0, pick = p >= 0.5 ? 1 : 0;
+          R.n++; if (pick === got) R.hit++;
+          R.ll += -Math.log(Math.min(Math.max(got ? p : 1 - p, 1e-6), 1));
+          if (Math.abs(p0 - 0.5) > 1e-6) { R.baseN++; if ((p0 >= 0.5 ? 1 : 0) === got) R.base++; }
+          if (Math.abs(p - 0.5) >= 0.1) { R.cn++; if (pick === got) R.chit++; }
+        }
+      }
+      if (y === "blue" || y === "red") {
+        const got = y === "blue" ? 1 : 0;
+        for (let i = 0; i < W.length; i++) W[i] += 0.03 * ((got - p) * x[i] - 0.02 * (W[i] - PF_PRIOR[i]));
+      }
+      if (y !== "tie") { const [CB, CR] = champsOf(l); for (let r = 0; r < 5; r++) for (const [c, g] of [[CB[r], y === "blue"], [CR[r], y === "red"]]) {
+        if (!c) continue; const m = crec[P.id][r], t = m.get(c) || { n: 0, k: 0 }; t.n = t.n * 0.995 + 1; t.k = t.k * 0.995 + (g ? 1 : 0); m.set(c, t);
+      } }
+      if (y !== "tie") for (const [code, g] of [[l.blue, y === "blue"], [l.red, y === "red"]]) {
+        const t = tend[P.id].get(code) || { n: 0, k: 0 }; t.n = t.n * 0.97 + 1; t.k = t.k * 0.97 + (g ? 1 : 0); tend[P.id].set(code, t);
+      }
+    }
+    // Team stats (2027): how often each team got each one, of the games it could be told.
+    if (date >= PF_FROM) for (const [code, sd] of [[l.blue, "blue"], [l.red, "red"]]) {
+      const t = teams.get(code) || { code, league: l.league || "", g: 0, c: {} }; t.g++;
+      for (const P of PROP_FIRSTS) { const y = row.props[P.id].y; if (y === "tie") continue; const c = t.c[P.id] || [0, 0]; c[1]++; if (y === sd) c[0]++; t.c[P.id] = c; }
+      teams.set(code, t);
+    }
+    if (date >= PF_FROM) { recent.push(row); if (recent.length > 30) recent.shift(); }
+    // Usual gold lead at 15 by champion and role, after the game.
+    for (let r = 0; r < 5; r++) {
+      const a = l.players[r], b = l.players[r + 5];
+      if (!a || !b || !a.at15 || !b.at15 || a.at15[0] == null || b.at15[0] == null) continue;
+      const ka = LAB.champKey(a.champ || ""), kb = LAB.champKey(b.champ || ""); if (!ka || !kb || ka === kb) continue;
+      const xa = ce[r].get(ka) || { a: 0, n: 0 }, xb = ce[r].get(kb) || { a: 0, n: 0 };
+      const res = (a.at15[0] - b.at15[0]) - (xa.a - xb.a);
+      xa.a += res / (xa.n + 4); xa.n++; xb.a -= res / (xb.n + 4); xb.n++;
+      ce[r].set(ka, xa); ce[r].set(kb, xb);
+    }
+  }
+  const codes = new Map(); for (const l of lines) for (const c of [l.blue, l.red]) codes.set(teamKey(c), c);
+  _pfCache = { key, ready, rec, teams, recent, w, tRate, sg, lg, n: lines.length, featsOf, codes };
+  return _pfCache;
+}
+// Each prop's chance for blue with this draft in (Log Game, after all ten picks):
+// teams as typed (matched to the recorder's codes), champions by role, and the
+// player model's chance before the draft, the same inputs the record is scored on.
+function pfAfterDraft(B, R, champs, p0) {
+  const run = pfRun(); if (!run || p0 == null) return null;
+  const code = t => run.codes.get(teamKey(t)) || t;
+  const CB = (champs.blue || []).map(c => (c ? LAB.champKey(c) : null)), CR = (champs.red || []).map(c => (c ? LAB.champKey(c) : null));
+  if (CB.filter(Boolean).length < 5 || CR.filter(Boolean).length < 5) return null;
+  const out = {}, known = { b: run.codes.has(teamKey(B)), r: run.codes.has(teamKey(R)) };
+  for (const P of PROP_FIRSTS) { const x = run.featsOf(P, code(B), code(R), CB, CR, p0), W = run.w[P.id]; out[P.id] = run.sg(W.reduce((t, v, i) => t + v * x[i], 0)); }
+  return { p: out, known };
+}
+function pfCallHtml(B, R, champs, p0) {
+  let a = null; try { a = pfAfterDraft(B, R, champs, p0); } catch (e) {}
+  if (!a) return "";
+  const esc = drEsc, miss = [!a.known.b && B, !a.known.r && R].filter(Boolean);
+  return `<details style="margin-top:8px;" open><summary style="font-size:11px;color:var(--muted);cursor:pointer;">Props with this draft</summary>
+    <div style="font-size:12px;line-height:1.7;margin-top:2px;">${PROP_FIRSTS.map(P => { const v = a.p[P.id], fav = v >= 0.5 ? B : R; return `${P.name}: <b>${esc(fav)}</b> ${Math.round(Math.max(v, 1 - v) * 100)}%`; }).join(" \u00B7 ")}</div>
+    <div style="font-size:10.5px;color:var(--muted);line-height:1.5;">${miss.length ? `No recorded games for ${miss.map(esc).join(" or ")}, so its own habits aren't in. ` : ""}Not for betting until the Props page's record shows it beats the prices. <span onclick="show('props')" style="color:var(--blue);cursor:pointer;">Record \u2192</span></div></details>`;
+}
+// A team's chance at each prop in an upcoming match, before the draft: the
+// side isn't known yet, so it's the average of both ways round.
+function pfUpcoming(run, a, b, league) {
+  let pAB = 0.5;
+  try { const gp = labApi.gamePick({ blueTeam: a, redTeam: b, league }); if (gp && gp.main && gp.main.p != null) pAB = gp.main.p; } catch (e) {}
+  const out = {};
+  for (const P of PROP_FIRSTS) {
+    const W = run.w[P.id], side = (bl, rd, p0) => { const x = run.featsOf(P, bl, rd, null, null, p0); return run.sg(W.reduce((t, v, i) => t + v * x[i], 0)); };
+    out[P.id] = (side(a, b, pAB) + 1 - side(b, a, 1 - pAB)) / 2;
+  }
+  return out;
+}
+function renderProps() {
+  const el = document.getElementById("props-body"); if (!el) return;
+  if (!_statLines) { el.innerHTML = `<div class="card"><div class="tiny muted">Loading the recorder's stat lines\u2026</div></div>`; statLoadAll().then(() => { if (document.getElementById("screen-props")?.classList.contains("active")) renderProps(); }); return; }
+  if (!(window.labApi && labApi.ready())) {
+    el.innerHTML = `<div class="card"><div class="tiny muted">Waiting for the Model Lab (the props use its chance before the draft)\u2026</div></div>`;
+    try { labApi.start(); } catch (e) {}
+    setTimeout(() => { if (document.getElementById("screen-props")?.classList.contains("active")) renderProps(); }, 2000);
+    return;
+  }
+  const run = pfRun();
+  if (!run) { el.innerHTML = `<div class="card"><div class="tiny muted">No recorded games yet. This fills in from the recorder's games.</div></div>`; return; }
+  const pc = (a, b) => b ? Math.round(a / b * 100) + "%" : "\u2013";
+  let h = `<div class="card"><div class="card-title">Record since ${PF_FROM.slice(0, 4)}</div>
+    <div class="tiny muted" style="margin-bottom:6px;line-height:1.5;">The model's side = the team it gave over 50%. The stronger team = the player model's pick before the draft, for comparison. Confident = 60% or more. Typical prop prices (\u2212115 to \u2212120 both ways) need about 54% to break even.</div>
+    <div style="display:grid;grid-template-columns:1.3fr .6fr 1fr 1fr 1fr;gap:3px 8px;font-size:12px;align-items:baseline;">
+    <div class="tiny muted"></div><div class="tiny muted">Games</div><div class="tiny muted">Model's side</div><div class="tiny muted">Stronger team</div><div class="tiny muted">Confident</div>`;
+  for (const P of PROP_FIRSTS) {
+    const R = run.rec[P.id];
+    h += `<div><b>${P.name}</b>${R.tie || R.none ? `<div class="tiny muted">${R.tie ? `${R.tie} same-minute` : ""}${R.tie && R.none ? " \u00B7 " : ""}${R.none ? `${R.none} never` : ""}</div>` : ""}</div>
+      <div>${R.n}</div><div><b>${pc(R.hit, R.n)}</b> <span class="tiny muted">${R.hit}</span></div><div>${pc(R.base, R.baseN)}</div><div>${R.cn ? `${pc(R.chit, R.cn)} <span class="tiny muted">${R.chit}/${R.cn}</span>` : "\u2013"}</div>`;
+  }
+  h += `</div><div class="tiny muted" style="margin-top:6px;">Same-minute = both teams' first one came in the same minute, so the recorder can't tell who; never = it didn't happen. Both are left out. No betting here: it only keeps score.</div></div>`;
+  // Upcoming matches, before the draft.
+  let sched = []; try { sched = (labApi.schedule ? labApi.schedule() : []) || []; } catch (e) {}
+  const soon = sched.filter(ev => ev.state !== "completed" && ev.state !== "inProgress" && ev.match && ev.match.teams && ev.match.teams.length === 2 && Date.parse(ev.startTime) - Date.now() < 3 * 864e5).slice(0, 12);
+  if (soon.length) {
+    h += `<div class="card"><div class="card-title">Coming up (before the draft)</div>`;
+    for (const ev of soon) {
+      const [A, B] = ev.match.teams, a = A.code || A.name, b = B.code || B.name, u = pfUpcoming(run, a, b, (ev.league && ev.league.name) || "");
+      const when = new Date(ev.startTime).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+      h += `<div style="font-size:12px;margin:6px 0 2px;"><b>${drEsc(a)}</b> vs <b>${drEsc(b)}</b> <span class="tiny muted">${drEsc(when)}</span></div>
+        <div class="tiny" style="line-height:1.6;">${PROP_FIRSTS.map(P => { const v = u[P.id], fav = v >= 0.5 ? a : b; return `${P.name}: <b>${drEsc(fav)}</b> ${Math.round(Math.max(v, 1 - v) * 100)}%`; }).join(" \u00B7 ")}</div>`;
+    }
+    h += `</div>`;
+  }
+  // Team stats.
+  const T = [...run.teams.values()].filter(t => t.g >= 3).sort((x, y) => (x.league || "").localeCompare(y.league || "") || y.g - x.g);
+  if (T.length) {
+    h += `<div class="card"><div class="card-title">Teams (${PF_FROM.slice(0, 4)})</div><div style="overflow-x:auto;"><table style="font-size:11.5px;border-collapse:collapse;width:100%;">
+      <tr class="tiny muted"><td></td><td>Games</td>${PROP_FIRSTS.map(P => `<td>${P.name.replace("First ", "1st ")}</td>`).join("")}</tr>`;
+    for (const t of T) h += `<tr><td><b>${drEsc(t.code)}</b> <span class="tiny muted">${drEsc(t.league)}</span></td><td>${t.g}</td>${PROP_FIRSTS.map(P => { const c = t.c[P.id]; return `<td>${c && c[1] ? pc(c[0], c[1]) : "\u2013"}</td>`; }).join("")}</tr>`;
+    h += `</table></div></div>`;
+  }
+  // Recent games.
+  if (run.recent.length) {
+    h += `<div class="card"><div class="card-title">Recent games</div>`;
+    for (const r of run.recent.slice().reverse().slice(0, 15)) {
+      const bits = PROP_FIRSTS.map(P => { const x = r.props[P.id], pick = x.p >= 0.5 ? r.blue : r.red;
+        const res = x.y === "tie" || x.y === "none" ? `<span class="muted">${x.y === "tie" ? "?" : "\u2013"}</span>` : (x.y === (x.p >= 0.5 ? "blue" : "red") ? `<span style="color:var(--green);">\u2713</span>` : `<span style="color:var(--red);">\u2717</span>`);
+        return `${P.name.replace("First ", "1st ")} ${drEsc(pick)} ${Math.round(Math.max(x.p, 1 - x.p) * 100)}% ${res}`; }).join(" \u00B7 ");
+      h += `<div style="font-size:12px;margin-top:6px;"><b>${drEsc(r.blue)}</b> vs <b>${drEsc(r.red)}</b> <span class="tiny muted">${drEsc(r.date)} ${drEsc(r.league)}</span><div class="tiny" style="line-height:1.6;">${bits}</div></div>`;
+    }
+    h += `</div>`;
+  } else h += `<div class="card"><div class="tiny muted">The record starts with the first ${PF_FROM.slice(0, 4)} games the recorder sees (LPL isn't on Riot's feed, so it's not here). ${run.n} earlier recorded game${run.n === 1 ? "" : "s"} are used for learning only.</div></div>`;
+  el.innerHTML = h;
 }
 function propGameRows() {
   if (!_statLines || !_statLines.size) return [];
@@ -15706,7 +16008,7 @@ function renderPlayerProfiles() {
   }
 
   leagueFilter = (document.getElementById("profile-league-filter")||{}).value || "all";
-  const oneTour = leagueFilter.startsWith("t:") || leagueFilter.startsWith("s:");
+  const oneTour = leagueFilter.startsWith("t:") || leagueFilter.startsWith("s:") || leagueFilter.startsWith("p:");
   const sortBy = (document.getElementById("profile-sort") || {}).value || "best";
   const worstFirst = sortBy === "worst";
   // Within one tournament everyone played the same event, so the plain average
@@ -15751,6 +16053,10 @@ function renderPlayerProfiles() {
     const tName = (lsel && lsel.selectedOptions[0] ? lsel.selectedOptions[0].textContent : "").replace(/\s*\(\d+\)$/, "").replace(/^[\s\u00A0\u21B3]+/, "");
     mvpHtml = awardsHtml(leagueFilter, reviews, tName);
   }
+  // On All games: your awards for every tournament, split and split's playoffs
+  // of the newest year you've ranked, one line each; tap one for its full
+  // awards (MVP, LVP, best and worst at each position).
+  if (leagueFilter === "all" && !q) { try { mvpHtml += awardsOverviewHtml(entries, reviews); } catch (e) {} }
 
   // Finals MVP: the same impact ranks, counting only the tournament's last
   // completed best-of-five.
@@ -30462,6 +30768,7 @@ function renderCallCard() {
   };
   ed.innerHTML = `<div style="display:flex;gap:8px;margin-top:8px;">${side(B, p, mk, "var(--blue)")}${side(Rd, 1 - p, mk != null ? 1 - mk : null, "var(--red)")}</div>
     <div style="font-size:10.5px;color:var(--muted);margin-top:4px;line-height:1.5;">"Worth it above": the lowest odds the model's chance pays at. ${mk == null ? "The edge shows once the market's odds are in (they fill themselves when the market has the game)." : "Edge: the model's chance minus the market's, with the bookmaker's margin taken out, in points."}</div>`;
+  if (after != null) ed.insertAdjacentHTML("beforeend", pfCallHtml(B, Rd, inp.champs || {}, pre));
 }
 function renderLogLab() {
   try { renderCallCard(); } catch (e) {}
@@ -40182,6 +40489,7 @@ const NAV_ITEMS = [
   { id: "scouting",   label: "\u{1F52D} Scouting" },
   { id: "findings",   label: "\u{1F50E} Findings" },
   { id: "lab",        label: "\u{1F9EA} Model Lab" },
+  { id: "props",      label: "\u{1F409} Props" },
   { id: "draftlab",   label: "Draft sandbox" },
   { id: "bookmarks",  label: "Draft bookmarks" },
   { id: "disagree",   label: "\u2194 Disagreements" },
@@ -40461,6 +40769,7 @@ function show(screen) {
     if (screen === "war") { try { renderWar(); } catch (e) { logAppError("render", e.message, "renderWar"); } }
     if (screen === "bookmarks") { try { renderBookmarks(); } catch (e) { logAppError("render", e.message, "renderBookmarks"); } }
     if (screen === "disagree") { try { renderDisagree(); } catch (e) { logAppError("render", e.message, "renderDisagree"); } }
+    if (screen === "props") { try { renderProps(); } catch (e) { logAppError("render", e.message, "renderProps"); } }
     if (screen === "pstats") { try { renderPlayerStats(); } catch (e) { logAppError("render", e.message, "renderPlayerStats"); } }
     if (screen === "draftlab") { try { renderSandbox(); } catch (e) { logAppError("render", e.message, "renderSandbox"); } }
     if (screen === "champtypes") { try { renderChampTypes(); } catch (e) { logAppError("render", e.message, "renderChampTypes"); } }
@@ -43872,6 +44181,7 @@ let _rvCache = null;
     // player model (team strength, no draft) and the champion model (after the
     // draft). Sides as stored in the app. For the Draft record page.
     variantPreds: id => { const R = state.run; const r = R && R.results.find(x => x.id === id); return r && r.preds ? r.preds : null; },
+    schedule: () => state.schedule || [],
     gamePreds: () => {
       const R = state.run; if (!R) return null;
       const pre = R.results.find(r => r.id === "players"), post = judgeModel(R);
