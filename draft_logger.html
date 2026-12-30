@@ -2881,7 +2881,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.24-b335";
+const BUILD_VERSION = "2026.12.29-b339";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -4411,7 +4411,7 @@ function ldFlexAdvice(c) {
   const R = ldRolePools() || [], today = localDateStr(), now = Date.parse(today), cut = now - 400 * 864e5;
   const wOf = (k, r) => { const x = k && R[r] && R[r].get(k); return x && x.t >= cut ? x.w * Math.pow(0.5, Math.max(0, now - x.t) / (ROLE_HALF_DAYS * 864e5)) : 0; };
   const ck = key(c), mine = ldSidePicks(sd).map(key).filter(k => k && k !== ck);
-  const opp = (pickedChamps[other] || []).map(key), taken = new Set(_ld.seq.filter(Boolean).map(key));
+  const opp = (pickedChamps[other] || []).map(key), taken = new Set([..._ld.seq.filter(Boolean), ...ldFearless().locked].map(key));
   const nowRole = pickedChamps[sd].indexOf(c);
   // The roles it's really played in (15%+ of its games, see champRealRoles),
   // plus the one it's in on the board when you moved it there or Riot's feed
@@ -4458,6 +4458,37 @@ function ldClear() { ldReset(); ldRender(); }
 function ldSearch(v) { _ld.q = v; const g = document.getElementById("ld-grid"); if (g) g.innerHTML = ldGridHtml(); }
 function ldSetPlayer(sd, i, v) { pickedPlayers[sd][i] = String(v || "").trim(); ldApply(); }
 function ldAllChamps() { const S = ldStats(); return [...new Set([...Object.values(_champNameMap || {}), ...S.pres.keys()])]; }
+// Today's series between the two teams being drafted: what fearless locks out.
+function ldFearless() {
+  const bt = ldTeam("blue"), rt = ldTeam("red");
+  if (!bt || !rt) return { locked: new Set(), games: 0, next: 1 };
+  let lg = "";
+  try { lg = String(labFormInput().league || "").trim(); if (!lg && window.labApi && labApi.ready()) { const r = labApi.roster(bt) || labApi.roster(rt); lg = (r && r.league) || ""; } } catch (e) {}
+  return fearlessLive(bt, rt, lg, _ld.seq.filter((c, i) => c && DRAFT_SEQ[i][1] === "pick"));
+}
+// The model's best move right now: the Sandbox's full-draft search, run for this
+// one step from the board as it stands (this game's bans and picks, and what
+// fearless locks out), each of the best few options played out to the end.
+let _ldNext = null;
+function ldModelNext() {
+  const k = _ld.seq.length;
+  if (!_ld.f || k >= DRAFT_SEQ.length || !window.labApi || !labApi.ready()) return null;
+  const M = labApi.variantModel("draft_pairs"); if (!M) return null;
+  const K = x => (x ? LAB.champKey(x) : null), fl = ldFearless();
+  const key = [ldTeam("blue"), ldTeam("red"), _ld.f, _ld.seq.join(","), flSig(fl.locked), pickedChamps.blue.join(","), pickedChamps.red.join(","), labApi.runStamp ? labApi.runStamp() : ""].join("|");
+  if (_ldNext && _ldNext.key === key) return _ldNext.r;
+  const today = localDateStr(), R = ldRolePools() || [];
+  const ctx = { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, roleLists: [0, 1, 2, 3, 4].map(i => rolePoolOf(R, i, today).slice()), date: today, z0: 0 };
+  const st = { champs: { blue: pickedChamps.blue.map(K), red: pickedChamps.red.map(K) },
+    out: new Set([..._ld.seq.filter(Boolean), ...fl.locked].map(K).filter(Boolean)), z: 0 };
+  const kind = DRAFT_SEQ[k][1], side = ldSideOf(k);
+  const cands = kind === "pick" ? engCands(ctx, st, side) : engCands(ctx, st, engOpp(side));
+  const tried = cands.slice(0, ENG_TOP).map(x => { const t = engClone(st); engApply(ctx, t, side, kind, x); const z = engPlayout(ctx, t, k + 1, _ld.f); return { ...x, end: side === "blue" ? z : -z }; })
+    .sort((a, b) => b.end - a.end);
+  const r = tried.length ? { kind, side, best: tried[0], alts: tried.slice(1, 3) } : null;
+  _ldNext = { key, r };
+  return r;
+}
 function ldGridHtml() {
   if (!_ld.f || _ld.seq.length >= DRAFT_SEQ.length) return "";
   const i = _ld.seq.length, [, kind] = DRAFT_SEQ[i], sd = ldSideOf(i), S = ldStats();
@@ -4465,7 +4496,7 @@ function ldGridHtml() {
   const q = String(_ld.q || "").toLowerCase().replace(/[^a-z]/g, "");
   let list;
   if (q) list = ldAllChamps().filter(k => !taken.has(k) && champDisplay(k).toLowerCase().replace(/[^a-z]/g, "").includes(q)).sort((a, b) => (S.pres.get(b) || 0) - (S.pres.get(a) || 0)).slice(0, 30);
-  else if (kind === "ban") list = doBanPool().filter(k => !taken.has(k)).slice(0, 24);
+  else if (kind === "ban") { const lk = ldFearless().locked; list = doBanPool().filter(k => !taken.has(k) && !lk.has(normChamp(k))).slice(0, 24); }
   else {
     // What this side's players play in the roles still open, then the meta.
     const roles = ldAssign(sd, ldSidePicks(sd)), free = [0, 1, 2, 3, 4].filter(r => !roles.includes(r));
@@ -4475,7 +4506,8 @@ function ldGridHtml() {
       if (m) for (const [c, n] of m) sc.set(c, (sc.get(c) || 0) + n * 3);
       for (const [c, rr] of S.cr) if (rr[r]) sc.set(c, (sc.get(c) || 0) + rr[r] * 0.05);
     }
-    list = [...sc].filter(([c]) => !taken.has(c)).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 24);
+    const lk = ldFearless().locked;
+    list = [...sc].filter(([c]) => !taken.has(c) && !lk.has(normChamp(c))).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 24);
   }
   const col = sd === "blue" ? "var(--blue)" : "var(--red)";
   return list.map(k => { const u = champIconUrl(k); return `<button class="do-tap" style="${kind === "pick" ? `border-color:${col};` : ""}" onclick="ldTap('${k}')" title="${drEsc(champDisplay(k))}">${u ? `<img src="${u}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ""}<span>${drEsc(champDisplay(k))}</span></button>`; }).join("") || `<span style="font-size:11px;color:var(--muted);">No champion matches.</span>`;
@@ -4528,7 +4560,11 @@ function ldRender() {
     if (k < DRAFT_SEQ.length) {
       const [, kind] = DRAFT_SEQ[k], sd = ldSideOf(k);
       const nth = _ld.seq.slice(0, k).filter((x, i) => DRAFT_SEQ[i][1] === kind && ldSideOf(i) === sd).length + 1;
-      h += `<div style="font-size:11.5px;margin:6px 0 5px;">Next: <b style="color:${col(sd)};">${esc(sd === "blue" ? bt : rt)}</b> ${kind} ${nth}</div>
+      let mn = null; try { mn = ldModelNext(); } catch (e) {}
+      const RN = ["top", "jungle", "mid", "bot", "support"];
+      h += `<div style="font-size:11.5px;margin:6px 0 5px;">Next: <b style="color:${col(sd)};">${esc(sd === "blue" ? bt : rt)}</b> ${kind} ${nth}</div>`;
+      if (mn && mn.best) h += `<div style="font-size:11.5px;margin:-2px 0 5px;">Model's ${mn.kind}: <b>${esc(engName(mn.best.c))}</b>${mn.kind === "pick" ? ` (${RN[mn.best.i]})` : ""}${mn.alts.length ? ` <span style="color:var(--muted);">\u2014 then ${mn.alts.map(x => esc(engName(x.c)) + (mn.kind === "pick" ? ` (${RN[x.i]})` : "")).join(", ")}</span>` : ""}</div>`;
+      h += `
         <div style="display:flex;gap:6px;margin-bottom:5px;"><input placeholder="Search a champion" value="${esc(_ld.q || "")}" oninput="ldSearch(this.value)" style="flex:1;font-size:12px;padding:5px 8px;">
         ${kind === "ban" ? `<button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;" onclick="ldTap(null)">Skip</button>` : ""}</div>
         <div class="do-grid" id="ld-grid">${ldGridHtml()}</div>`;
@@ -7188,6 +7224,81 @@ function champDraftStats(pool) {
   }
   return { G, G1, m };
 }
+// ── Fearless draft ───────────────────────────────────────────────────────────
+// A champion picked by either team in an earlier game of a series can't be
+// picked again in that series; bans reset each game. Whether a league plays it
+// is read from its own series: a year where nearly all of its series never
+// repeat a pick is a fearless year (a league that stops, stops locking). With
+// under three such series in a year, the year before decides, then the rule's
+// start (2025). A series that has already repeated a pick never locks.
+let _flIdx = null;
+const flPicks = e => [...(e.champions?.blue || []), ...(e.champions?.red || [])].map(c => normChamp(c)).filter(Boolean);
+function fearlessIndex() {
+  const all = loadAllGameData(), key = _allGamesKey + "|" + all.length;
+  if (_flIdx && _flIdx.key === key) return _flIdx;
+  const day = d => Math.floor(Date.parse(String(d).slice(0, 10)) / 864e5);
+  const byPair = new Map();
+  for (const e of all) {
+    if (e.isStandaloneBet || !e.date) continue;
+    const picks = flPicks(e); if (picks.length < 6) continue;
+    const k = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
+    (byPair.get(k) || byPair.set(k, []).get(k)).push({ e, n: Number(e.gameNumber) || 0, d: day(e.date), picks, sig: picks.slice().sort().join(",") });
+  }
+  const seriesOf = new Map(), pairSeries = new Map(), lgYr = {};
+  for (const [k, list] of byPair) {
+    list.sort((a, b) => a.d - b.d || a.n - b.n);
+    const out = []; let cur = null;
+    for (const w of list) {
+      const last = cur && cur.games[cur.games.length - 1];
+      // The same game twice (your copy and Riot's) is one game.
+      if (last && w.n === last.n && w.sig === last.sig && w.d - last.d <= 1) { seriesOf.set(w.e.id, cur); continue; }
+      if (!cur || !w.n || !last.n || w.n <= last.n || w.d - last.d > 1) { cur = { games: [], league: w.e.league || "", year: String(w.e.date).slice(0, 4), repeat: false, seen: new Set() }; out.push(cur); }
+      for (const c of w.picks) { if (cur.seen.has(c)) cur.repeat = true; }
+      for (const c of w.picks) cur.seen.add(c);
+      cur.games.push(w); seriesOf.set(w.e.id, cur);
+    }
+    pairSeries.set(k, out);
+    for (const sr of out) if (sr.games.length >= 2) { const r = lgYr[sr.league + "|" + sr.year] || (lgYr[sr.league + "|" + sr.year] = { n: 0, fl: 0 }); r.n++; if (!sr.repeat) r.fl++; }
+  }
+  _flIdx = { key, seriesOf, pairSeries, lgYr, day };
+  return _flIdx;
+}
+function fearlessYear(league, year) {
+  const I = fearlessIndex();
+  for (const y of [year, String(Number(year) - 1)]) { const r = I.lgYr[(league || "") + "|" + y]; if (r && r.n >= 3) return r.fl / r.n >= 0.8; }
+  return String(year) >= "2025";
+}
+// A stored game: the champions its earlier series games locked out.
+function fearlessLockedFor(e) {
+  const none = { locked: new Set(), games: 0 };
+  if (!e || !(Number(e.gameNumber) > 1)) return none;
+  const sr = fearlessIndex().seriesOf.get(e.id);
+  if (!sr || sr.repeat || !fearlessYear(sr.league, sr.year)) return none;
+  const n = Number(e.gameNumber), locked = new Set(); let games = 0;
+  for (const w of sr.games) if (w.n && w.n < n) { games++; for (const c of w.picks) locked.add(c); }
+  return { locked, games };
+}
+// The game about to be drafted between two teams: today's series so far (the
+// imported games carry the match's date, which can be tomorrow's by the time an
+// evening series starts here). Games sharing three picks with the board are this
+// game, not an earlier one.
+function fearlessLive(teamA, teamB, league, board) {
+  const none = { locked: new Set(), games: 0, next: 1 };
+  if (!teamA || !teamB) return none;
+  const I = fearlessIndex(), list = I.pairSeries.get([teamKey(teamA), teamKey(teamB)].sort().join("~")) || [];
+  const today = I.day(localDateStr());
+  let sr = null;
+  for (let j = list.length - 1; j >= 0; j--) { const d = list[j].games[list[j].games.length - 1].d; if (d <= today + 1) { if (d >= today - 1) sr = list[j]; break; } }
+  if (!sr) return none;
+  const on = new Set((board || []).map(c => c && normChamp(c)).filter(Boolean));
+  const games = sr.games.filter(w => w.picks.filter(c => on.has(c)).length < 3);
+  if (!games.length) return none;
+  const seen = new Set(); let repeat = false;
+  for (const w of games) { for (const c of w.picks) if (seen.has(c)) repeat = true; for (const c of w.picks) seen.add(c); }
+  if (repeat || !fearlessYear(league || sr.league, localDateStr().slice(0, 4))) return none;
+  return { locked: seen, games: games.length, next: Math.max(...games.map(w => w.n || 0)) + 1 };
+}
+const flSig = L => [...L].sort().join(",");
 // Your game ratings by champion: the ratings you gave the players on each
 // champion (as you gave them, before tags), over the games the Champions page
 // is filtered to. "vs usual" compares each rating with that player's own
@@ -14128,6 +14239,8 @@ function renderSandbox(keepForm) {
   const full = o.champs.blue.every(Boolean) && o.champs.red.every(Boolean);
   const pc = x => x == null ? "–" : Math.round(x * 100) + "%";
   let html = "";
+  const fl = sbFearless();
+  if (fl.locked.size) html += `<div class="tiny muted" style="margin:0 0 8px;line-height:1.5;">Fearless, game ${fl.next} of today's series: ${[...fl.locked].sort().map(c => drEsc(champDisplay(c))).join(", ")} can't be picked, and are left out below.</div>`;
   if (full) {
     const r = labApi.gamePick(o);
     if (!r || r.missing) { el.innerHTML = `<div class="empty">No roster for ${drEsc((r && r.missing || []).join(" and "))} in the Model Lab.</div>`; return; }
@@ -14145,7 +14258,7 @@ function renderSandbox(keepForm) {
   const side = _sb.side, open = _sb.champs[side].map((c, i) => c ? -1 : i).filter(i => i >= 0);
   const slot = open.includes(_sb.slot) ? _sb.slot : open[0];
   if (slot != null) {
-    const taken = new Set([..._sb.champs.blue, ..._sb.champs.red, ..._sb.bans.split(",")].map(x => normChamp(String(x).trim())).filter(Boolean));
+    const taken = new Set([..._sb.champs.blue, ..._sb.champs.red, ..._sb.bans.split(","), ...sbFearless().locked].map(x => normChamp(String(x).trim())).filter(Boolean));
     const played = champsPlayed(), posMap = loadChampPositions(), P = ["top", "jungle", "mid", "bot", "support"][slot];
     const fits = x => { const mine = posMap[x.k]; if (mine) return mine.includes(P); const tot = x.pos.reduce((a, b) => a + b, 0); return x.pos[slot] >= 3 && x.pos[slot] >= tot * 0.08; };
     const base = labApi.draftScore(o), b0 = base && base.champs;
@@ -14175,12 +14288,17 @@ function dsPools() {
   _dsPools = { src: gs, p };
   return p;
 }
+// The two Sandbox teams' series today, if they're in one (see fearlessLive).
+function sbFearless() {
+  let lg = ""; try { const r = labApi.roster(_sb.blue) || labApi.roster(_sb.red); lg = (r && r.league) || ""; } catch (e) {}
+  return fearlessLive(_sb.blue, _sb.red, lg, [..._sb.champs.blue, ..._sb.champs.red]);
+}
 function dsCtxFor(M, reads, A, B) {
   const ra = labApi.roster(A), rb = labApi.roster(B);
   if (!ra || !rb) return { missing: [!ra && A, !rb && B].filter(Boolean) };
   const today = new Date().toISOString().slice(0, 10);
   const g = { date: today, league: ra.league || rb.league || "", blue_team: ra.name, red_team: rb.name, blue: ra.players, red: rb.players, champs: null };
-  const unavailable = new Set(String(_sb.bans || "").split(",").map(x => x.trim()).filter(Boolean).map(x => LAB.champKey(x)).filter(Boolean));
+  const unavailable = new Set([...String(_sb.bans || "").split(",").map(x => x.trim()).filter(Boolean), ...sbFearless().locked].map(x => LAB.champKey(x)).filter(Boolean));
   // Options at each step: the champions played in that role across the leagues
   // lately, the same as the model's marks. Never a player's own pool: how often
   // a player has played a champion isn't taken as being better on it.
@@ -14207,8 +14325,8 @@ async function draftSearchGo() {
     }
     const R = draftReadsModel();
     const reads = R && R.n ? await engSearch(dsCtxFor(R, true, A, B), F, pause) : null;
-    _dsRes = { A, B, F, bans: _sb.bans, main, fs, reads, readsN: R ? R.n : 0, n: M.n };
-  } catch (err) { _dsRes = { A, B, F, bans: _sb.bans, err: String((err && err.message) || err) }; }
+    _dsRes = { A, B, F, bans: _sb.bans, lock: flSig(sbFearless().locked), main, fs, reads, readsN: R ? R.n : 0, n: M.n };
+  } catch (err) { _dsRes = { A, B, F, bans: _sb.bans, lock: flSig(sbFearless().locked), err: String((err && err.message) || err) }; }
   finally { _dsBusy = false; renderSandbox(true); }
 }
 function draftSearchCardHtml() {
@@ -14218,7 +14336,7 @@ function draftSearchCardHtml() {
   const btn = sd => `<button class="btn ${_dsF === sd ? "btn-primary" : "btn-ghost"}" style="font-size:11px;padding:3px 9px;" onclick="_dsF='${sd}';renderSandbox(true);">${drEsc(team(sd))}</button>`;
   const small = M.n < 200 ? `, a small sample` : "";
   let body = "";
-  const r = _dsRes && _dsRes.A === A && _dsRes.B === B && _dsRes.F === _dsF && _dsRes.bans === _sb.bans ? _dsRes : null;
+  const r = _dsRes && _dsRes.A === A && _dsRes.B === B && _dsRes.F === _dsF && _dsRes.bans === _sb.bans && _dsRes.lock === flSig(sbFearless().locked) ? _dsRes : null;
   if (_dsBusy) body = `<div class="tiny muted">Searching\u2026</div>`;
   else if (r && r.err) body = `<div class="tiny muted">${drEsc(r.err)}</div>`;
   else if (r) {
@@ -14296,7 +14414,8 @@ function compReadHtml() {
 // ── Draft creativity (display only: feeds no model or rating) ───────────────
 // Your bookmarks with notes, set from any game's Match history panel and kept
 // in one list; beside them, what the data notices on its own: rare picks for
-// the meta at the time, champions in unusual roles, duo denials (from pick
+// the meta at the time (hardly picked or banned anywhere, over the four weeks
+// before and over the season so far), champions in unusual roles, duo denials (from pick
 // order), and trendsetters (the team that picked a champion first before
 // everyone started taking it).
 const BOOKMARK_KEY = "draftlogger_draft_bookmarks_v1";   // synced: { gameId: { note, at } }
@@ -14310,7 +14429,7 @@ let _crCache = null;
 function creativityData() {
   const games = loadAllGameData().filter(e => (e.champions?.blue || []).length === 5 && (e.champions?.red || []).length === 5 && leagueInScope(e.league, e))
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  const key = _allGamesKey + "|" + dataScope() + "|" + games.length;
+  const key = _allGamesKey + "|" + dataScope() + "|" + games.length + "|" + Object.keys(loadManualOrders()).length + "|" + (_dOrders ? _dOrders.size : 0);
   if (_crCache && _crCache.key === key) return _crCache;
   // Slot share per champion, over every game.
   const slots = new Map();
@@ -14319,6 +14438,16 @@ function creativityData() {
   const wk = d => Math.floor(Date.parse(String(d).slice(0, 10)) / (7 * 864e5));
   const weeks = new Map(), wn = new Map();
   for (const e of games) { const w = wk(e.date); wn.set(w, (wn.get(w) || 0) + 1); for (const c of [...e.champions.blue, ...e.champions.red]) { const k = normChamp(c); if (!k) continue; const m = weeks.get(k) || new Map(); m.set(w, (m.get(w) || 0) + 1); weeks.set(k, m); } }
+  // Weekly bans, from games whose pick and ban order is known. A ban is as much
+  // a sign a champion is in the meta as a pick: a counter pick that's banned
+  // half the time isn't rare.
+  const wbans = new Map(), wbn = new Map();
+  for (const e of games) {
+    const o = draftOrderOf(e), bans = o ? [...(o.bb || []), ...(o.rb || [])].map(c => c && normChamp(c)).filter(Boolean) : [];
+    if (bans.length < 6) continue;
+    const w = wk(e.date); wbn.set(w, (wbn.get(w) || 0) + 1);
+    for (const k of new Set(bans)) { const m = wbans.get(k) || new Map(); m.set(w, (m.get(w) || 0) + 1); wbans.set(k, m); }
+  }
   // Known bot pairs: bot + support together 8+ times.
   // A pair counts as known when they've been together 8+ times and that's at
   // least a quarter of the bot laner's games.
@@ -14341,7 +14470,7 @@ function creativityData() {
     }
   }
   trends.sort((a, b) => b.date.localeCompare(a.date));
-  _crCache = { key, games, slots, weeks, wn, wk, pairs, knownPair, trends };
+  _crCache = { key, games, slots, weeks, wn, wbans, wbn, wk, pairs, knownPair, trends };
   return _crCache;
 }
 // What's unusual about one game's draft.
@@ -14351,14 +14480,26 @@ function gameCreativity(e) {
   const pos = ["top", "jungle", "mid", "bot", "support"];
   for (const side of ["blue", "red"]) e.champions[side].forEach((c, i) => {
     const k = normChamp(c); if (!k) return;
-    let cc = 0, nn = 0; for (let x = w - 4; x <= w - 1; x++) { cc += D.weeks.get(k)?.get(x) || 0; nn += D.wn.get(x) || 0; }
     const team = side === "blue" ? e.blueTeam : e.redTeam;
-    if (nn >= 60 && cc / nn < 0.03) out.push({ kind: "rare", text: `${team}'s ${c}: rare for the meta (${Math.round(cc / nn * 100)}% of games the four weeks before)` });
+    // Rare: picked or banned in under 1% of games over the four weeks before,
+    // and over the season so far. Bans count where they're known (20+ games
+    // with a pick and ban order in the stretch); otherwise picks alone.
+    const share = (from, to) => {
+      let pc = 0, n = 0, bc = 0, bn = 0;
+      for (let x = from; x <= to; x++) { pc += D.weeks.get(k)?.get(x) || 0; n += D.wn.get(x) || 0; bc += D.wbans.get(k)?.get(x) || 0; bn += D.wbn.get(x) || 0; }
+      return n ? { n, p: pc / n + (bn >= 20 ? bc / bn : 0), bans: bn >= 20 } : { n: 0 };
+    };
+    const recent = share(w - 4, w - 1), season = share(D.wk(String(e.date).slice(0, 4) + "-01-01"), w - 1);
+    if (recent.n >= 60 && season.n >= 60 && recent.p < 0.01 && season.p < 0.01) {
+      const pct = x => x < 0.005 ? "under 1" : String(Math.round(x * 100));
+      out.push({ kind: "rare", text: `${team}'s ${c}: rare for the meta (${recent.bans && season.bans ? "picked or banned" : "picked"} in ${pct(recent.p)}% of games the four weeks before, ${pct(season.p)}% this season)` });
+    }
     const s = D.slots.get(k), tot = s ? s.reduce((a, b) => a + b, 0) : 0;
     if (s && tot >= 20 && s[i] / tot < 0.1) out.push({ kind: "role", text: `${team}'s ${c} ${pos[i]}: unusual role (${Math.round(s[i] / tot * 100)}% of its games)` });
   });
   // Duo denials: one side takes half of a known bot pair, the other side's very next pick is the other half.
-  const o = e.draftOrder;
+  // Pick orders you tapped count as well as imported ones.
+  const o = draftOrderOf(e);
   if (o && o.f && (o.bp || []).length === 5 && (o.rp || []).length === 5) {
     const B = o.bp, R = o.rp, first = o.f === "red" ? "red" : "blue";
     const P = first === "blue" ? [["blue", B[0]], ["red", R[0]], ["red", R[1]], ["blue", B[1]], ["blue", B[2]], ["red", R[2]], ["red", R[3]], ["blue", B[3]], ["blue", B[4]], ["red", R[4]]]
@@ -14373,6 +14514,21 @@ function gameCreativity(e) {
       if (n) {
         const den = denSide === "blue" ? e.blueTeam : e.redTeam;
         out.push({ kind: "duo", text: `Duo denial by ${den}: took ${nxt[1]} after ${s1 === "blue" ? e.blueTeam : e.redTeam} picked ${c1} (played together ${n} times)` });
+      }
+    }
+  }
+  // Denial by ban: one side has half of a known bot pair among its first three
+  // picks, and the other side bans the other half in the second ban phase.
+  if (o) for (const side of ["blue", "red"]) {
+    const opp = side === "blue" ? "red" : "blue";
+    const picks = ((side === "blue" ? o.bp : o.rp) || []).slice(0, 3), bans = ((opp === "blue" ? o.bb : o.rb) || []).slice(3, 5);
+    for (const c1 of picks) {
+      const a = c1 && normChamp(c1); if (!a) continue;
+      const sa = e.champions[side].findIndex(c => normChamp(c) === a); if (sa < 3) continue;
+      for (const c2 of bans) {
+        const b = c2 && normChamp(c2); if (!b) continue;
+        const n = sa === 3 ? D.knownPair(a, b) : D.knownPair(b, a);
+        if (n) out.push({ kind: "duo", text: `Duo denial by ${opp === "blue" ? e.blueTeam : e.redTeam}: banned ${c2} after ${side === "blue" ? e.blueTeam : e.redTeam} picked ${c1} (played together ${n} times)` });
       }
     }
   }
@@ -14561,7 +14717,7 @@ function engName(k) {
 // Kept in this device's own database (not the small browser storage the app
 // shares with your settings); the old browser-storage copy moves over once.
 const ENGINE_MARKS_KEY = "draftlogger_engine_marks_v1";
-const ENGINE_VER = "5";   // 4: options by role, not player comfort; bans can earn !!  5: every step's plus/minus kept
+const ENGINE_VER = "6";   // 4: options by role, not player comfort; bans can earn !!  5: every step's plus/minus kept  6: fearless locks
 const EM_RARE_MIN = 2000;
 let _emStore = null, _emTimer = null, _emLoad = null;
 function emDb() {
@@ -14618,8 +14774,8 @@ function engineMarksOf(id) {
   }
   return out;
 }
-function emSig(o) {   // a short fingerprint of the pick order, so a change is noticed
-  const t = JSON.stringify([o.f, o.bp, o.rp, o.bb || [], o.rb || []]); let h = 2166136261;
+function emSig(o, e) {   // a short fingerprint of the pick order (and fearless locks), so a change is noticed
+  const t = JSON.stringify([o.f, o.bp, o.rp, o.bb || [], o.rb || [], e ? flSig(fearlessLockedFor(e).locked) : ""]); let h = 2166136261;
   for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36);
 }
@@ -14702,7 +14858,7 @@ function engineMarksAfterRun() {
       if (e && String(g.date || "") >= EM_PRE_FROM && !st.pre[g.id]) needPre.add(g.id);
       if (String(g.date || "") < from || !g.champs) continue;
       const o = e ? draftOrderOf(e) : null;
-      if (emFull(o) && (!st.m[g.id] || st.m[g.id].h !== emSig(o))) todo.add(g.id);
+      if (emFull(o) && (!st.m[g.id] || st.m[g.id].h !== emSig(o, e))) todo.add(g.id);
     }
     if (!todo.size && !needPre.size) return;
     const model = new LAB_EXTRA.DraftPairs({ from }), roles = [];
@@ -14718,7 +14874,7 @@ function engineMarksAfterRun() {
       }
       if (todo.has(g.id)) {
         const e = byId.get(g.id), o = draftOrderOf(e);
-        try { const r = engineMarksFor(e, g, model, roles, o); if (r) { st.m[g.id] = { h: emSig(o), ...r }; st.ver = (st.ver || 0) + 1; } } catch (err) {}
+        try { const r = engineMarksFor(e, g, model, roles, o); if (r) { st.m[g.id] = { h: emSig(o, e), ...r }; st.ver = (st.ver || 0) + 1; } } catch (err) {}
       }
       rolePoolAdd(roles, g);
       model.learn(g, model.predict(g));
@@ -14741,7 +14897,11 @@ function engineMarksFor(e, g, model, roles, o) {
   lists[L("red")] = { pick: (o.rp || []).map(c => c ? K(c) : null), ban: (o.rb || []).map(c => c ? K(c) : null) };
   const F = L(o.f), cnt = { F: { pick: 0, ban: 0 }, S: { pick: 0, ban: 0 } };
   const ctx = { E: { addZ: (ch, sd, i, c) => model.addZ(ch, sd, i, c) }, roles, top: MARK_TOP, opp: MARK_OPP, players: { blue: g.blue, red: g.red }, date: g.date };
-  const st = { champs: { blue: [null, null, null, null, null], red: [null, null, null, null, null] }, out: new Set(), z: engLogit(model.base.predict(g)) };
+  // Champions an earlier game of the series locked out (fearless) were never
+  // options. If this game picked or banned one of them, it wasn't fearless.
+  let locked = new Set([...fearlessLockedFor(e).locked].map(K).filter(Boolean));
+  if ([...appKey.keys()].some(c => locked.has(c))) locked = new Set();
+  const st = { champs: { blue: [null, null, null, null, null], red: [null, null, null, null, null] }, out: locked, z: engLogit(model.base.predict(g)) };
   const out = {};
   // Every pick and ban's cost (and, when it was the best, its margin) goes into
   // two short strings in half-point steps, for the grading cut-offs; the ones
@@ -32534,6 +32694,19 @@ const SYNC_SEQ_KEY   = "draftlogger_sync_seq_v2";
 const SYNC_SEQ_BULK  = "draftlogger_sync_seq_bulk_v2";
 const SYNC_LAST_KEY  = "draftlogger_sync_last_v2";
 const SYNC_WM_KEY    = "draftlogger_sync_watermark_v2";
+// Imported games have their own marker. They upload at most every ten minutes,
+// while everything else syncs every 45 seconds; with one shared marker, each of
+// those quick syncs moved it past games changes still waiting to go up, and
+// they were left out until the daily full sync. A device's duplicate clean-up
+// then sat six games short of the server, unable to send its removals.
+const SYNC_WM_BULK_KEY = "draftlogger_sync_watermark_bulk_v1";
+function bulkWatermark() {
+  const v = Number(localStorage.getItem(SYNC_WM_BULK_KEY));
+  if (v) return v;
+  // First run of this build: everything since the last full sync goes up once.
+  const full = Number(localStorage.getItem(FULL_SYNC_KEY)) || 0;
+  return full ? full - 3600000 : 0;
+}
 const SYNC_SHASH_KEY = "draftlogger_sync_shash_v2";
 const SYNC_SMETA_KEY = "draftlogger_sync_smeta_v2";
 // legacy keys, still read once for the one-time JSONBin import
@@ -33198,7 +33371,7 @@ function connectSync() {
 
 function disconnectSync() {
   if (!confirm("Disconnect sync? Your local data stays on this device, but it will stop syncing.")) return;
-  [SYNC_URL_KEY, SYNC_CODE_KEY, SYNC_SEQ_KEY, SYNC_SEQ_BULK, SYNC_LAST_KEY, SYNC_WM_KEY]
+  [SYNC_URL_KEY, SYNC_CODE_KEY, SYNC_SEQ_KEY, SYNC_SEQ_BULK, SYNC_LAST_KEY, SYNC_WM_KEY, SYNC_WM_BULK_KEY]
     .forEach(k => localStorage.removeItem(k));
   setSyncStatus("off", "Not connected");
   updateSyncConnectedUI();
@@ -33356,7 +33529,7 @@ async function syncScope(scope, opts) {
   const seqKey = scope === "bulk" ? SYNC_SEQ_BULK : SYNC_SEQ_KEY;
   const since  = Number(localStorage.getItem(seqKey)) || 0;
   const full   = !!opts.full || since === 0;
-  const wm     = Number(localStorage.getItem(SYNC_WM_KEY)) || 0;
+  const wm     = scope === "bulk" ? bulkWatermark() : (Number(localStorage.getItem(SYNC_WM_KEY)) || 0);
 
   const all = scope === "bulk" ? loadBulkEntries() : loadEntries();
   // Delta push normally, everything on a full reconcile. Anything the server
@@ -33565,7 +33738,8 @@ function pendingSyncCount() {
   if (!wm) return null;                       // never synced; a full push is queued anyway
   let n = 0;
   for (const e of loadEntries())      if ((e.updatedAt || 0) >= wm) n++;
-  for (const e of loadBulkEntries())  if ((e.updatedAt || 0) >= wm) n++;
+  const bwm = bulkWatermark();
+  for (const e of loadBulkEntries())  if ((e.updatedAt || 0) >= bwm) n++;
   return n;
 }
 
@@ -33678,6 +33852,8 @@ async function syncNow(opts = {}) {
       _bulkPullWanted = false;
       bulkChanged = await syncScope("bulk", opts);
       bulkRan = true;
+      // Only a games upload the server has taken moves the games marker.
+      localStorage.setItem(SYNC_WM_BULK_KEY, String(started - 5000));
       localStorage.setItem(BULK_PULL_KEY, String(Date.now()));
       if (bulkChanged) { changed = true; try { invalidateDerivedCaches(); const ae = document.activeElement; if (!ae || !/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) rerenderActiveScreen(); } catch(e) {} }
     }
@@ -40916,7 +41092,7 @@ if (_bootPrev && _bootPrev.screen) setTimeout(() => {
 updateSyncConnectedUI();
 async function resetTestCopy() {
   const keep = new Set([SYNC_URL_KEY, SYNC_CODE_KEY, GH_TOKEN_KEY, GH_REPO_KEY, GH_PATH_KEY]);
-  const wipe = [STORE_KEY, TOMBSTONE_KEY, BULK_TOMB_KEY, SYNC_SEQ_KEY, SYNC_SEQ_BULK, SYNC_WM_KEY,
+  const wipe = [STORE_KEY, TOMBSTONE_KEY, BULK_TOMB_KEY, SYNC_SEQ_KEY, SYNC_SEQ_BULK, SYNC_WM_KEY, SYNC_WM_BULK_KEY,
     SYNC_SHASH_KEY, SYNC_SMETA_KEY, SYNC_LAST_KEY, BULK_PULL_KEY, FULL_SYNC_KEY,
     STATES_DIRTY_KEY, STATES_HAVE_KEY, STATES_SYNC_AT, TEAM_ALIASES_KEY, ...Object.values(syncSettingsKeys())];
   wipe.forEach(k => { if (!keep.has(k)) { try { localStorage.removeItem(k); } catch(e) {} } });
