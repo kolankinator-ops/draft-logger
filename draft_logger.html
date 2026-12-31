@@ -2881,7 +2881,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.31-b341";
+const BUILD_VERSION = "2026.12.31-b343";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -10986,33 +10986,50 @@ function mhDoClear(id) { const m = loadManualOrders(); delete m[id]; saveManualO
 // and pairs from this game's season: 2027 games use the draft model's own start,
 // earlier seasons get a copy trained on their own games, used only here.
 const MH_SHOULD_MIN = 0.01, MH_SHOULD_GAMES = 300;
-let _mhDm = null, _mhDmBusy = null;
+let _mhDm = null, _mhDmBusy = null, _mhDmPoll = null, _mhDmErr = null;
 const _mhShould = new Map();
 function mhDraftModelFor(e) {
-  if (!window.labApi || !labApi.ready()) return { wait: true };
+  if (!window.labApi) return { wait: true };
+  // Match History doesn't train the models on its own (Log Game, Today and the
+  // Lab do), so the editor starts them and redraws itself once they're ready.
+  if (!labApi.ready()) {
+    try { labApi.start(); } catch (err) {}
+    if (!_mhDmPoll) _mhDmPoll = setInterval(() => {
+      if (!_doEdit) { clearInterval(_mhDmPoll); _mhDmPoll = null; return; }
+      if (labApi.ready()) { clearInterval(_mhDmPoll); _mhDmPoll = null; mhRepaint(_doEdit.id); }
+    }, 1500);
+    return { wait: true, training: true };
+  }
   const games = labApi.cleanGames(); if (!games || !games.length) return { wait: true };
   const d = String(e.date || "").slice(0, 10), yr = d.slice(0, 4), off = draftSeasonFrom();
   const from = off < "9999" && off.slice(0, 4) === yr ? off : yr + "-01-01";
   const key = d + "|" + from + "|" + games.length + "|" + (labApi.runStamp ? labApi.runStamp() : "");
   if (_mhDm && _mhDm.key === key) return _mhDm;
+  if (_mhDmErr === key) return { failed: true };
   if (_mhDmBusy === key) return { wait: true };
   _mhDmBusy = key;
   (async () => {
-    const model = new LAB_EXTRA.DraftPairs({ from }), roles = [];
-    let n = 0;
-    for (const g of games) {
-      if (String(g.date || "").slice(0, 10) >= d) continue;
-      rolePoolAdd(roles, g); model.learn(g, model.predict(g));
-      if (++n % 1500 === 0) await new Promise(r => setTimeout(r, 0));
+    try {
+      const model = new LAB_EXTRA.DraftPairs({ from }), roles = [];
+      let n = 0;
+      for (const g of games) {
+        if (String(g.date || "").slice(0, 10) >= d) continue;
+        try { rolePoolAdd(roles, g); model.learn(g, model.predict(g)); } catch (err) {}
+        if (++n % 1500 === 0) await new Promise(r => setTimeout(r, 0));
+      }
+      _mhDm = { key, model, roles, g: games.find(x => x.id === e.id) || null };
+      _mhShould.clear();
+    } catch (err) { _mhDmErr = key; }
+    finally {
+      if (_mhDmBusy === key) _mhDmBusy = null;
+      if (_doEdit && _doEdit.id === e.id) mhRepaint(e.id);
     }
-    _mhDm = { key, model, roles, g: games.find(x => x.id === e.id) || null };
-    _mhDmBusy = null; _mhShould.clear();
-    if (_doEdit && _doEdit.id === e.id) mhRepaint(e.id);
   })();
   return { wait: true };
 }
-// Turn i of the order being tapped: what the model would have done, and by how
-// much (win chance, played out) it beats what was done. null: nothing to say.
+// Turn i of the order being tapped: whether the model would have done the same
+// (agree: a book move, as in chess), else what it would have done and by how
+// much (win chance, played out) that beats what was done. null: can't tell.
 function mhShouldHave(e, ed, i, M) {
   const v = ed.seq[i]; if (!v || !ed.f) return null;
   const ck = [e.id, ed.f, ed.seq.slice(0, i + 1).join(","), M.key].join("|");
@@ -11045,29 +11062,40 @@ function mhShouldHave(e, ed, i, M) {
       const cands = engCands(ctx, st, side, { i: r, c: act }).filter((x, j) => j < ENG_TOP || x.keep);
       const vals = cands.map(x => ({ x, p: end(x) })), mine = vals.find(y => y.x.c === act && y.x.i === r);
       const best = vals.reduce((a, b) => (b.p > a.p ? b : a), vals[0]);
-      if (mine && best && best.x.c !== act) res = { gap: best.p - mine.p, c: best.x.c, i: best.x.i, kind };
+      if (mine && best) res = best.x.c === act ? { agree: true, kind } : { gap: best.p - mine.p, c: best.x.c, i: best.x.i, kind };
     }
   } else {
     const opts = engCands(ctx, st, engOpp(side)).slice(0, ENG_TOP).map(x => x.c);
     if (!opts.includes(act)) opts.push(act);
     const vals = opts.map(c => ({ c, p: end({ c }) })), mine = vals.find(y => y.c === act);
     const best = vals.reduce((a, b) => (b.p > a.p ? b : a), vals[0]);
-    if (mine && best && best.c !== act) res = { gap: best.p - mine.p, c: best.c, kind };
+    if (mine && best) res = best.c === act ? { agree: true, kind } : { gap: best.p - mine.p, c: best.c, kind };
   }
-  if (res && res.gap < MH_SHOULD_MIN) res = null;
   _mhShould.set(ck, res);
   return res;
 }
-function mhShouldHtml(e, ed) {
-  const k = ed.seq.length; if (!ed.f || !k) return "";
+// Every tapped turn's verdict, for the board's book marks and the lines under it.
+function mhShouldState(e, ed) {
+  const k = ed.seq.length; if (!ed.f || !k) return { evals: [] };
   const M = mhDraftModelFor(e);
-  if (M.wait) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view is loading\u2026</div>`;
-  if (M.model.n < MH_SHOULD_GAMES) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view starts once ${MH_SHOULD_GAMES} games of this season come before the game (${M.model.n} so far).</div>`;
+  if (M.failed) return { failed: true, evals: [] };
+  if (M.wait) return { wait: true, training: !!M.training, evals: [] };
+  if (M.model.n < MH_SHOULD_GAMES) return { few: M.model.n, evals: [] };
+  const evals = [];
+  for (let i = 0; i < k; i++) { let r = null; try { r = mhShouldHave(e, ed, i, M); } catch (err) {} evals.push(r); }
+  return { evals };
+}
+const MH_BOOK = `<span title="The model's choice too: a book move" style="margin-left:3px;font-size:.9em;">\u{1F4D6}</span>`;
+function mhShouldHtml(e, ed, sh) {
+  sh = sh || mhShouldState(e, ed);
+  if (sh.failed) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view couldn't be worked out for this game.</div>`;
+  if (sh.wait) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">${sh.training ? "The models are training on your games\u2026 the first time takes a few seconds." : "The model's view is loading\u2026"}</div>`;
+  if (sh.few != null) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view starts once ${MH_SHOULD_GAMES} games of this season come before the game (${sh.few} so far).</div>`;
   const F = ed.f, S = engOpp(F), sideOf = j => DRAFT_SEQ[j][0] === "F" ? F : S, RN = ["top", "jungle", "mid", "bot", "support"];
   const lines = [];
-  for (let i = 0; i < k; i++) {
-    let r = null; try { r = mhShouldHave(e, ed, i, M); } catch (err) {}
-    if (!r) continue;
+  for (let i = 0; i < sh.evals.length; i++) {
+    const r = sh.evals[i];
+    if (!r || r.agree || r.gap < MH_SHOULD_MIN) continue;
     const sd = sideOf(i), nth = ed.seq.slice(0, i).filter((x, j) => DRAFT_SEQ[j][1] === r.kind && sideOf(j) === sd).length + 1;
     lines.push(`<div style="font-size:11px;margin:2px 0;"><b style="color:${sd === "blue" ? "var(--blue)" : "var(--red)"};">${drEsc(sd === "blue" ? e.blueTeam : e.redTeam)}</b> ${r.kind} ${nth} (${drEsc(champDisplay(ed.seq[i]))}): should've ${r.kind === "pick" ? "picked" : "banned"} <b>${drEsc(engName(r.c))}</b>${r.kind === "pick" ? ` (${RN[r.i]})` : ""} <span style="color:var(--muted);">+${(r.gap * 100).toFixed(1)}%</span></div>`);
   }
@@ -11080,20 +11108,21 @@ function mhDoEditorHtml(e) {
     <div class="mh-draft"><button class="b${ed.f === "blue" ? " on" : ""}" onclick="mhDoFirst('blue')">${team("blue")}</button><button class="r${ed.f === "red" ? " on" : ""}" onclick="mhDoFirst('red')">${team("red")}</button></div>`;
   if (ed.f) {
     const F = ed.f, S = F === "blue" ? "red" : "blue", sideOf = i => DRAFT_SEQ[i][0] === "F" ? F : S, k = ed.seq.length;
+    const sh = mhShouldState(e, ed), book = i => (sh.evals[i] && sh.evals[i].agree ? MH_BOOK : "");
     const cell = i => {
       const kind = DRAFT_SEQ[i][1], sd = sideOf(i), v = ed.seq[i];
       if (i < k && kind === "pick" && v) {
         // Tap a pick to mark it flex; dashed = played in more than one role (its side's first three picks).
         const on = !!(ed.flex && ed.flex.has(v)), nth = ed.seq.slice(0, i).filter((x, j) => DRAFT_SEQ[j][1] === "pick" && sideOf(j) === sd).length, sug = !on && nth < 3 && champMultiRole(v);
-        return `<button class="do-pick${on ? " on" : ""}${sug ? " sug" : ""}" style="border-color:${col(sd)};" title="${on ? "flex \u00B7 tap to unmark" : "tap to mark it a flex pick"}" onclick="mhDoFlex('${v}')">${drEsc(champDisplay(v))}${on ? " \u21C4" : ""}</button>`;
+        return `<button class="do-pick${on ? " on" : ""}${sug ? " sug" : ""}" style="border-color:${col(sd)};" title="${on ? "flex \u00B7 tap to unmark" : "tap to mark it a flex pick"}" onclick="mhDoFlex('${v}')">${drEsc(champDisplay(v))}${on ? " \u21C4" : ""}${book(i)}</button>`;
       }
-      if (i < k) return `<span class="${kind === "ban" ? "do-ban" : "do-pick"}" style="border-color:${col(sd)};${v ? "" : "opacity:.45;"}">${v ? drEsc(champDisplay(v)) : "skipped"}</span>`;
+      if (i < k) return `<span class="${kind === "ban" ? "do-ban" : "do-pick"}" style="border-color:${col(sd)};${v ? "" : "opacity:.45;"}">${v ? drEsc(champDisplay(v)) : "skipped"}</span>${v ? book(i) : ""}`;
       if (i === k) return `<span class="do-pick" style="border-color:${col(sd)};border-style:dashed;color:var(--muted);">${kind}…</span>`;
       return "";
     };
     const row = (label, from, to) => { const c = []; for (let i = from; i <= to; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
     h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
-    h += mhShouldHtml(e, ed);
+    h += mhShouldHtml(e, ed, sh);
     if (k > 6) h += `<div style="font-size:10.5px;color:var(--muted);">Tap a pick to mark it flex (\u21C4); dashed ones were played in more than one role.</div>`;
     if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="mhDoUndo()">Undo</button>`;
     if (k < DRAFT_SEQ.length) {
