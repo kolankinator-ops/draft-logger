@@ -2881,7 +2881,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.31-b344";
+const BUILD_VERSION = "2026.12.31-b345";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -10606,7 +10606,37 @@ function mhDraftRowHtml(e) {
   const opts = [[-2, `${e.blueTeam} ++`], [-1, `${e.blueTeam} +`], [0, "Even"], [1, `${e.redTeam} +`], [2, `${e.redTeam} ++`]];
   return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Whose draft was better?</div>
     <div class="mh-draft">${opts.map(([n, label]) => `<button onclick="setDraftRead('${id}', ${v === n ? "null" : n})"
-      class="${v === n ? "on" : ""} ${n < 0 ? "b" : n > 0 ? "r" : ""}">${label}</button>`).join("")}</div>`;
+      class="${v === n ? "on" : ""} ${n < 0 ? "b" : n > 0 ? "r" : ""}">${label}</button>`).join("")}</div>${v != null ? mhJudgeLineHtml(e, v) : ""}`;
+}
+// Once you've rated the draft: the Model Lab's verdict on it. The same judge as
+// Log Game's "won the draft" line (the champion model's chance against the
+// player model's), read from the call the Lab made before this game was played,
+// so it doesn't know who won. Under 2 points is an even draft, as in Log Game.
+let _mhEdges = null;
+function mhLabEdge(e) {
+  if (!window.labApi) return null;
+  if (!labApi.ready()) { mhLabWait(e.id); return { training: true }; }
+  const stamp = labApi.runStamp ? labApi.runStamp() : 0;
+  if (!_mhEdges || _mhEdges.stamp !== stamp) {
+    let m = null; try { m = new Map((labApi.draftEdges() || []).map(g => [g.id, g])); } catch (err) {}
+    _mhEdges = { stamp, m };
+  }
+  const j = _mhEdges.m && _mhEdges.m.get(e.id);
+  if (!j) return { none: (labApi.whyNoDraft && labApi.whyNoDraft(e.id)) || "" };
+  // Sides as the Lab stored them; flip if they're the other way round from this row.
+  const tk = x => teamKey(x || ""), flip = tk(j.blue) === tk(e.redTeam) && tk(j.red) === tk(e.blueTeam) && tk(e.blueTeam) !== tk(e.redTeam);
+  return { edge: flip ? -j.edge : j.edge };
+}
+function mhJudgeLineHtml(e, v) {
+  const r = mhLabEdge(e), wrap = x => `<div style="font-size:11.5px;margin-top:6px;line-height:1.5;">\u2696 ${x}</div>`;
+  if (!r) return "";
+  if (r.training) return wrap(`<span style="color:var(--muted);">Model Lab: training on your games\u2026 its read shows here in a moment.</span>`);
+  if (r.edge == null) return wrap(`<span style="color:var(--muted);">The Model Lab has no read on this draft${r.none ? ` (${drEsc(r.none)})` : ""}.</span>`);
+  const pts = Math.round(Math.abs(r.edge) * 100), ms = pts < 2 ? 0 : r.edge > 0 ? -1 : 1;   // -1 blue, 1 red, as your scale
+  const ys = v < 0 ? -1 : v > 0 ? 1 : 0, name = sd => drEsc(sd < 0 ? e.blueTeam : e.redTeam), col = sd => sd < 0 ? "var(--blue)" : "var(--red)";
+  const verdict = ms ? `<b style="color:${col(ms)};">${name(ms)}</b> won the draft <b style="color:${col(ms)};">+${pts}%</b>` : `even draft${pts ? ` <span style="color:var(--muted);">(${r.edge > 0 ? name(-1) : name(1)} +${pts}%)</span>` : ""}`;
+  const vs = ms === ys ? `<span style="color:var(--green);">same as you</span>` : ys ? `<span style="color:var(--muted);">you had ${name(ys)}</span>` : `<span style="color:var(--muted);">you called it even</span>`;
+  return wrap(`Model Lab: ${verdict} \u00B7 ${vs}`);
 }
 // ── Pick and ban order ───────────────────────────────────────────────────────
 // Filled automatically from Leaguepedia for games already in the app (it adds
@@ -10988,20 +11018,25 @@ function mhDoClear(id) { const m = loadManualOrders(); delete m[id]; saveManualO
 const MH_SHOULD_MIN = 0.01, MH_SHOULD_GAMES = 300;
 let _mhDm = null, _mhDmBusy = null, _mhDmPoll = null, _mhDmErr = null, _mhDmWant = null;
 const _mhShould = new Map();
+// Match History doesn't train the Model Lab on its own (Log Game, Today and the
+// Lab do): start it, and redraw this game's panel once it's ready.
+function mhLabWait(id) {
+  _mhDmWant = id;   // the game whose card or editor is waiting
+  try { labApi.start(); } catch (err) {}
+  if (_mhDmPoll) return;
+  const t0 = Date.now();
+  _mhDmPoll = setInterval(() => {
+    const w = _mhDmWant, open = w && _mhById.has(w) && (_mhRateOpen.has(w) || (_doEdit && _doEdit.id === w));
+    if (!open || Date.now() - t0 > 5 * 60000) { clearInterval(_mhDmPoll); _mhDmPoll = null; return; }
+    if (labApi.ready()) { clearInterval(_mhDmPoll); _mhDmPoll = null; mhRepaint(w); }
+  }, 1500);
+}
 function mhDraftModelFor(e) {
   if (!window.labApi) return { wait: true };
   // Match History doesn't train the models on its own (Log Game, Today and the
   // Lab do), so the editor starts them and redraws itself once they're ready.
+  if (!labApi.ready()) { mhLabWait(e.id); return { wait: true, training: true }; }
   _mhDmWant = e.id;   // the game whose card or editor is waiting
-  if (!labApi.ready()) {
-    try { labApi.start(); } catch (err) {}
-    if (!_mhDmPoll) { const t0 = Date.now(); _mhDmPoll = setInterval(() => {
-      const id = _mhDmWant, open = id && _mhById.has(id) && (_mhRateOpen.has(id) || (_doEdit && _doEdit.id === id));
-      if (!open || Date.now() - t0 > 5 * 60000) { clearInterval(_mhDmPoll); _mhDmPoll = null; return; }
-      if (labApi.ready()) { clearInterval(_mhDmPoll); _mhDmPoll = null; mhRepaint(id); }
-    }, 1500); }
-    return { wait: true, training: true };
-  }
   const games = labApi.cleanGames(); if (!games || !games.length) return { wait: true };
   const d = String(e.date || "").slice(0, 10), yr = d.slice(0, 4), off = draftSeasonFrom();
   const from = off < "9999" && off.slice(0, 4) === yr ? off : yr + "-01-01";
