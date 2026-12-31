@@ -2881,7 +2881,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.31-b343";
+const BUILD_VERSION = "2026.12.31-b344";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -10986,18 +10986,20 @@ function mhDoClear(id) { const m = loadManualOrders(); delete m[id]; saveManualO
 // and pairs from this game's season: 2027 games use the draft model's own start,
 // earlier seasons get a copy trained on their own games, used only here.
 const MH_SHOULD_MIN = 0.01, MH_SHOULD_GAMES = 300;
-let _mhDm = null, _mhDmBusy = null, _mhDmPoll = null, _mhDmErr = null;
+let _mhDm = null, _mhDmBusy = null, _mhDmPoll = null, _mhDmErr = null, _mhDmWant = null;
 const _mhShould = new Map();
 function mhDraftModelFor(e) {
   if (!window.labApi) return { wait: true };
   // Match History doesn't train the models on its own (Log Game, Today and the
   // Lab do), so the editor starts them and redraws itself once they're ready.
+  _mhDmWant = e.id;   // the game whose card or editor is waiting
   if (!labApi.ready()) {
     try { labApi.start(); } catch (err) {}
-    if (!_mhDmPoll) _mhDmPoll = setInterval(() => {
-      if (!_doEdit) { clearInterval(_mhDmPoll); _mhDmPoll = null; return; }
-      if (labApi.ready()) { clearInterval(_mhDmPoll); _mhDmPoll = null; mhRepaint(_doEdit.id); }
-    }, 1500);
+    if (!_mhDmPoll) { const t0 = Date.now(); _mhDmPoll = setInterval(() => {
+      const id = _mhDmWant, open = id && _mhById.has(id) && (_mhRateOpen.has(id) || (_doEdit && _doEdit.id === id));
+      if (!open || Date.now() - t0 > 5 * 60000) { clearInterval(_mhDmPoll); _mhDmPoll = null; return; }
+      if (labApi.ready()) { clearInterval(_mhDmPoll); _mhDmPoll = null; mhRepaint(id); }
+    }, 1500); }
     return { wait: true, training: true };
   }
   const games = labApi.cleanGames(); if (!games || !games.length) return { wait: true };
@@ -11022,7 +11024,7 @@ function mhDraftModelFor(e) {
     } catch (err) { _mhDmErr = key; }
     finally {
       if (_mhDmBusy === key) _mhDmBusy = null;
-      if (_doEdit && _doEdit.id === e.id) mhRepaint(e.id);
+      if (_mhById.has(e.id)) mhRepaint(e.id);
     }
   })();
   return { wait: true };
@@ -11086,6 +11088,30 @@ function mhShouldState(e, ed) {
   return { evals };
 }
 const MH_BOOK = `<span title="The model's choice too: a book move" style="margin-left:3px;font-size:.9em;">\u{1F4D6}</span>`;
+// For the draft marks card: each pick's and ban's verdict, from the order you're
+// tapping (so the card fills in as you go), else the order saved for the game.
+// Games the model already marks itself (2027's, once graded) keep those marks.
+function mhCardShould(e) {
+  let ed = _doEdit && _doEdit.id === e.id && _doEdit.f ? _doEdit : null;
+  if (!ed) {
+    const o = draftOrderOf(e); if (!o || !o.f) return null;
+    const F = o.f, S = F === "blue" ? "red" : "blue", ci = { F: { pick: 0, ban: 0 }, S: { pick: 0, ban: 0 } };
+    const seq = DRAFT_SEQ.map(([T, kind]) => { const sd = T === "F" ? F : S, arr = (kind === "pick" ? (sd === "blue" ? o.bp : o.rp) : (sd === "blue" ? o.bb : o.rb)) || []; const k = arr[ci[T][kind]++]; return k ? normChamp(k) : null; });
+    if (seq.filter((k, i) => DRAFT_SEQ[i][1] === "pick" && k).length !== 10) return null;
+    ed = { id: e.id, f: F, seq };
+  }
+  if (!ed.seq.length || Object.keys(engineMarksOf(e.id) || {}).length) return null;
+  const sh = mhShouldState(e, ed), by = new Map();
+  sh.evals.forEach((r, i) => { if (r && ed.seq[i]) by.set(ed.seq[i], r); });
+  return { sh, by };
+}
+function mhCardShouldNote(sh) {
+  if (!sh) return "";
+  const t = sh.failed ? "The model's view couldn't be worked out for this game."
+    : sh.wait ? (sh.training ? "The models are training on your games\u2026 the first time takes a few seconds." : "The model's view is loading\u2026")
+    : sh.few != null ? `The model's view starts once ${MH_SHOULD_GAMES} games of this season come before the game (${sh.few} so far).` : "";
+  return t ? `<div style="font-size:10.5px;color:var(--muted);margin-top:5px;">${t}</div>` : "";
+}
 function mhShouldHtml(e, ed, sh) {
   sh = sh || mhShouldState(e, ed);
   if (sh.failed) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view couldn't be worked out for this game.</div>`;
@@ -11108,7 +11134,7 @@ function mhDoEditorHtml(e) {
     <div class="mh-draft"><button class="b${ed.f === "blue" ? " on" : ""}" onclick="mhDoFirst('blue')">${team("blue")}</button><button class="r${ed.f === "red" ? " on" : ""}" onclick="mhDoFirst('red')">${team("red")}</button></div>`;
   if (ed.f) {
     const F = ed.f, S = F === "blue" ? "red" : "blue", sideOf = i => DRAFT_SEQ[i][0] === "F" ? F : S, k = ed.seq.length;
-    const sh = mhShouldState(e, ed), book = i => (sh.evals[i] && sh.evals[i].agree ? MH_BOOK : "");
+    const book = i => "";   // the verdicts are on the draft marks card
     const cell = i => {
       const kind = DRAFT_SEQ[i][1], sd = sideOf(i), v = ed.seq[i];
       if (i < k && kind === "pick" && v) {
@@ -11122,7 +11148,6 @@ function mhDoEditorHtml(e) {
     };
     const row = (label, from, to) => { const c = []; for (let i = from; i <= to; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
     h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
-    h += mhShouldHtml(e, ed, sh);
     if (k > 6) h += `<div style="font-size:10.5px;color:var(--muted);">Tap a pick to mark it flex (\u21C4); dashed ones were played in more than one role.</div>`;
     if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="mhDoUndo()">Undo</button>`;
     if (k < DRAFT_SEQ.length) {
@@ -15216,17 +15241,22 @@ function mhMarksHtml(e) {
   if (!(e.champions?.blue || []).filter(Boolean).length) return "";
   const id = mhJsId(e.id), marks = marksOf(e.id), sides = markCardData(e), em = engineMarksOf(e.id);
   const sel = _mkSel && _mkSel.id === e.id ? _mkSel.k : null;
+  const CS = mhCardShould(e), RN = ["top", "jungle", "mid", "bot", "support"];
+  const verdict = k => { const r = CS && CS.by.get(k); return r && (r.agree || r.gap >= MH_SHOULD_MIN) ? r : null; };
+  const pct = r => `+${(r.gap * 100).toFixed(1)}%`;
   const mb = k => { const v = em[k], d = v && MARK_BY[v[0]]; return d ? `<b class="mk-mb" style="border-color:${d.col};color:${d.col};" title="${drEsc(engineMarkTitle(k, v))}">${v[0]}</b>` : ""; };
   const img = k => { const u = champIconUrl(k); return u ? `<img src="${u}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : `<span class="mk-noimg">${drEsc(champDisplay(k).slice(0, 3))}</span>`; };
   const side = d => {
     const col = d.side === "blue" ? "#4c7ff0" : "#e5484d";
     const bans = d.bans.length ? `<div class="mk-bans">${d.bans.map(k => k ? (() => { const mk = marks[k]; const c = mk ? MARK_BY[mk.m].col : "";
-      return `<button class="mk-ban${sel === k ? " mk-sel" : ""}" style="${c ? `border-color:${c};` : ""}" onclick="mkSel('${id}','${k}')" title="${drEsc(champDisplay(k))} (ban)">${img(k)}${mk ? mkBadge(mk.m, "mk-b") : ""}${mb(k)}</button>`; })() : `<span class="mk-ban mk-empty"></span>`).join("")}</div>` : "";
-    const picks = d.picks.map(p => { const mk = marks[p.k], c = mk ? MARK_BY[mk.m].col : "";
+      const v = verdict(k), book = v && v.agree ? `<span title="The model's ban too: a book move" style="position:absolute;right:-4px;top:-6px;font-size:11px;">\u{1F4D6}</span>` : "";
+      return `<button class="mk-ban${sel === k ? " mk-sel" : ""}" style="${c ? `border-color:${c};` : ""}" onclick="mkSel('${id}','${k}')" title="${drEsc(champDisplay(k))} (ban)">${img(k)}${mk ? mkBadge(mk.m, "mk-b") : ""}${mb(k)}${book}</button>`; })() : `<span class="mk-ban mk-empty"></span>`).join("")}</div>` : "";
+    const banNotes = d.bans.filter(Boolean).map(k => { const v = verdict(k); return v && !v.agree ? `<div class="mk-ps">should've banned <b style="color:#e8c46a;">${drEsc(engName(v.c))}</b>, not ${drEsc(champDisplay(k))} ${pct(v)}</div>` : ""; }).join("");
+    const picks = d.picks.map(p => { const mk = marks[p.k], c = mk ? MARK_BY[mk.m].col : "", v = verdict(p.k);
       return `<button class="mk-pick${sel === p.k ? " mk-sel" : ""}" style="${c ? `background:${c}26;` : ""}" onclick="mkSel('${id}','${p.k}')">
         <span class="mk-pi" style="${c ? `border-color:${c};` : ""}">${img(p.k)}${mk ? mkBadge(mk.m, "mk-b") : ""}${mb(p.k)}</span>
-        <span><span class="mk-pn">${drEsc(champDisplay(p.k))}</span><span class="mk-ps">${[p.slot, p.role].filter(Boolean).join(" · ")}</span></span></button>`; }).join("");
-    return `<div class="mk-side"><div class="mk-team" style="border-color:${col};">${drEsc(d.team)}</div>${bans}${picks}</div>`;
+        <span><span class="mk-pn">${drEsc(champDisplay(p.k))}${v && v.agree ? MH_BOOK : ""}</span><span class="mk-ps">${[p.slot, p.role].filter(Boolean).join(" · ")}</span>${v && !v.agree ? `<span class="mk-ps">should've picked <b style="color:#e8c46a;">${drEsc(engName(v.c))}</b> (${RN[v.i]}) ${pct(v)}</span>` : ""}</span></button>`; }).join("");
+    return `<div class="mk-side"><div class="mk-team" style="border-color:${col};">${drEsc(d.team)}</div>${bans}${banNotes ? `<div style="margin:2px 0 4px;">${banNotes}</div>` : ""}${picks}</div>`;
   };
   let picker = "";
   if (sel) {
@@ -15240,7 +15270,7 @@ function mhMarksHtml(e) {
   const used = MARKS.filter(x => Object.values(marks).some(v => v.m === x.m));
   const notes = Object.entries(marks).filter(([, v]) => v.n);
   return `<div style="font-size:11px;color:var(--muted);margin-bottom:4px;">Draft marks · tap a pick or ban to mark it</div>
-    <div class="mk-card">${sides.map(side).join("")}</div>${picker}
+    <div class="mk-card">${sides.map(side).join("")}</div>${mhCardShouldNote(CS && CS.sh)}${picker}
     ${used.length && !sel ? `<div style="font-size:10.5px;color:var(--muted);margin-top:5px;">${used.map(x => `<b style="color:${x.col};">${x.m}</b> ${x.name}: ${x.def}`).join(" · ")}</div>` : ""}
     ${notes.length ? `<div style="font-size:11px;margin-top:4px;">${notes.map(([k, v]) => `<div><b>${drEsc(champDisplay(k))}</b> <b style="color:${MARK_BY[v.m].col};">${v.m}</b> ${drEsc(v.n)}</div>`).join("")}</div>` : ""}
     ${mhEngineLineHtml(e, em, marks)}
