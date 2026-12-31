@@ -2881,7 +2881,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.29-b339";
+const BUILD_VERSION = "2026.12.31-b341";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -7194,15 +7194,16 @@ function champDraftStats(pool) {
   const cur = currentRatingSeason(), m = {};
   let G = 0, G1 = 0;
   const at = c => m[c] || (m[c] = { p: 0, b: 0, b1: 0, locked: 0, pb1: 0 });
-  // Series: same day, same two teams, in game order.
-  const series = new Map();
+  // Series: the same two teams, in game order (see seriesClusters).
+  const byPair = new Map();
   for (const e of pool) {
     if (e.isStandaloneBet) continue;
-    const k = String(e.date || "").slice(0, 10) + "|" + [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
-    (series.get(k) || series.set(k, []).get(k)).push(e);
+    const k = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
+    (byPair.get(k) || byPair.set(k, []).get(k)).push(e);
   }
-  for (const games of series.values()) {
-    games.sort((a, b) => (Number(a.gameNumber) || 0) - (Number(b.gameNumber) || 0));
+  const seriesList = [];
+  for (const lst of byPair.values()) for (const sr of seriesClusters(lst)) seriesList.push(sr.games);
+  for (const games of seriesList) {
     const picksOf = e => [...(e.champions?.blue || []), ...(e.champions?.red || [])].map(normChamp).filter(Boolean);
     const all = games.flatMap(picksOf);
     const fearless = games.length > 1 && new Set(all).size === all.length;
@@ -7234,33 +7235,25 @@ function champDraftStats(pool) {
 let _flIdx = null;
 const flPicks = e => [...(e.champions?.blue || []), ...(e.champions?.red || [])].map(c => normChamp(c)).filter(Boolean);
 function fearlessIndex() {
-  const all = loadAllGameData(), key = _allGamesKey + "|" + all.length;
-  if (_flIdx && _flIdx.key === key) return _flIdx;
+  const I = seriesIndex();
+  if (_flIdx && _flIdx.key === I.key) return _flIdx;
   const day = d => Math.floor(Date.parse(String(d).slice(0, 10)) / 864e5);
-  const byPair = new Map();
-  for (const e of all) {
-    if (e.isStandaloneBet || !e.date) continue;
-    const picks = flPicks(e); if (picks.length < 6) continue;
-    const k = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
-    (byPair.get(k) || byPair.set(k, []).get(k)).push({ e, n: Number(e.gameNumber) || 0, d: day(e.date), picks, sig: picks.slice().sort().join(",") });
-  }
   const seriesOf = new Map(), pairSeries = new Map(), lgYr = {};
-  for (const [k, list] of byPair) {
-    list.sort((a, b) => a.d - b.d || a.n - b.n);
-    const out = []; let cur = null;
-    for (const w of list) {
-      const last = cur && cur.games[cur.games.length - 1];
-      // The same game twice (your copy and Riot's) is one game.
-      if (last && w.n === last.n && w.sig === last.sig && w.d - last.d <= 1) { seriesOf.set(w.e.id, cur); continue; }
-      if (!cur || !w.n || !last.n || w.n <= last.n || w.d - last.d > 1) { cur = { games: [], league: w.e.league || "", year: String(w.e.date).slice(0, 4), repeat: false, seen: new Set() }; out.push(cur); }
-      for (const c of w.picks) { if (cur.seen.has(c)) cur.repeat = true; }
-      for (const c of w.picks) cur.seen.add(c);
-      cur.games.push(w); seriesOf.set(w.e.id, cur);
+  for (const [k, ss] of I.pairSeries) {
+    const out = [];
+    for (const s0 of ss) {
+      const games = s0.games.map(e => ({ e, n: Number(e.gameNumber) || 0, d: day(e.date), picks: flPicks(e) })).filter(w => w.picks.length >= 6);
+      if (!games.length) continue;
+      const seen = new Set(); let repeat = false;
+      for (const w of games) { for (const c of w.picks) if (seen.has(c)) repeat = true; for (const c of w.picks) seen.add(c); }
+      const sr = { games, league: games[0].e.league || "", year: String(games[0].e.date).slice(0, 4), repeat, lastD: Math.max(...games.map(w => w.d)) };
+      out.push(sr);
+      for (const e of s0.all) seriesOf.set(e.id, sr);
+      if (games.length >= 2) { const r = lgYr[sr.league + "|" + sr.year] || (lgYr[sr.league + "|" + sr.year] = { n: 0, fl: 0 }); r.n++; if (!repeat) r.fl++; }
     }
     pairSeries.set(k, out);
-    for (const sr of out) if (sr.games.length >= 2) { const r = lgYr[sr.league + "|" + sr.year] || (lgYr[sr.league + "|" + sr.year] = { n: 0, fl: 0 }); r.n++; if (!sr.repeat) r.fl++; }
   }
-  _flIdx = { key, seriesOf, pairSeries, lgYr, day };
+  _flIdx = { key: I.key, seriesOf, pairSeries, lgYr, day };
   return _flIdx;
 }
 function fearlessYear(league, year) {
@@ -7288,7 +7281,7 @@ function fearlessLive(teamA, teamB, league, board) {
   const I = fearlessIndex(), list = I.pairSeries.get([teamKey(teamA), teamKey(teamB)].sort().join("~")) || [];
   const today = I.day(localDateStr());
   let sr = null;
-  for (let j = list.length - 1; j >= 0; j--) { const d = list[j].games[list[j].games.length - 1].d; if (d <= today + 1) { if (d >= today - 1) sr = list[j]; break; } }
+  for (let j = list.length - 1; j >= 0; j--) { const d = list[j].lastD; if (d <= today + 1) { if (d >= today - 1) sr = list[j]; break; } }
   if (!sr) return none;
   const on = new Set((board || []).map(c => c && normChamp(c)).filter(Boolean));
   const games = sr.games.filter(w => w.picks.filter(c => on.has(c)).length < 3);
@@ -9756,13 +9749,16 @@ function mhGames() {
     out.push({ e, day, bc, rc });
   }
   if (noDraft.length) {
-    const sk = r => r.day + "|" + [teamKey(r.e.blueTeam), teamKey(r.e.redTeam)].sort().join("~");
+    const sk = r => { const sr = seriesOfGame(r.e); return sr ? sr.key : r.day + "|" + [teamKey(r.e.blueTeam), teamKey(r.e.redTeam)].sort().join("~"); };
     const have = new Set(out.map(sk));
     noDraft.forEach(r => { if (have.has(sk(r))) out.push(r); });
   }
-  out.sort((a, b) => (a.day === b.day)
+  // A series dated across two days (see seriesClusters) is ordered and grouped
+  // by its first day, so its games stay together.
+  for (const row of out) { const sr = seriesOfGame(row.e); row.sday = sr ? sr.day : row.day; row.skTol = sr ? sr.key : null; }
+  out.sort((a, b) => (a.sday === b.sday)
     ? ((a.e.gameNumber || 0) - (b.e.gameNumber || 0))
-    : (a.day < b.day ? 1 : -1));         // newest first
+    : (a.sday < b.sday ? 1 : -1));       // newest first
 
   // Number the games of a series where the importer didn't. Without this every
   // game of a BO3 shows the same label, or none at all, and two series on the
@@ -9770,7 +9766,7 @@ function mhGames() {
   const seriesPos = {};
   for (const row of out) {
     const a = teamKey(row.e.blueTeam), b = teamKey(row.e.redTeam);
-    const sk = row.day + "|" + [a, b].sort().join("~");
+    const sk = row.skTol || (row.day + "|" + [a, b].sort().join("~"));
     seriesPos[sk] = (seriesPos[sk] || 0) + 1;
     row.seriesKey = sk;
     row.inferredNum = seriesPos[sk];
@@ -9983,7 +9979,7 @@ function mhParseQuery(q) {
 // Oldest first, for working through a season in order (the rewatch).
 function mhOrder(rows) {
   if (((document.getElementById("mh-order") || {}).value || "new") !== "old") return rows;
-  return rows.slice().sort((a, b) => a.day === b.day ? ((a.gameNum || 0) - (b.gameNum || 0)) : (a.day < b.day ? -1 : 1));
+  return rows.slice().sort((a, b) => { const x = a.sday || a.day, y = b.sday || b.day; return x === y ? ((a.gameNum || 0) - (b.gameNum || 0)) : (x < y ? -1 : 1); });
 }
 
 function mhDraftBlock(champs, dim, marks) {
@@ -10044,9 +10040,9 @@ function renderMatchHistory() {
   }
   const blocks = [...series.values()].map(games => {
     games.sort((x, y) => (x.gameNum || 0) - (y.gameNum || 0));
-    return { games, day: games[0].day, league: games[0].e.league || "" };
-  }).sort((x, y) => x.day === y.day ? x.league.localeCompare(y.league)
-      : (((document.getElementById("mh-order") || {}).value === "old") ? (x.day < y.day ? -1 : 1) : (x.day < y.day ? 1 : -1)));
+    return { games, day: games[0].day, sday: games[0].sday || games[0].day, league: games[0].e.league || "" };
+  }).sort((x, y) => x.sday === y.sday ? x.league.localeCompare(y.league)
+      : (((document.getElementById("mh-order") || {}).value === "old") ? (x.sday < y.sday ? -1 : 1) : (x.sday < y.sday ? 1 : -1)));
 
   let lastDay = "";
   el.innerHTML = blocks.map(({ games, day, league }) => {
@@ -10981,6 +10977,102 @@ function mhNextOrder(after) {
 }
 function mhOrderDone() { const el = document.getElementById("mh-need"); if (el) el.value = ""; renderMatchHistory(); }
 function mhDoClear(id) { const m = loadManualOrders(); delete m[id]; saveManualOrders(m); _doEdit = null; mhRepaint(id); }
+// ── Should've picked ─────────────────────────────────────────────────────────
+// As you tap a game's pick order, the model's choice for each turn, when it's
+// clearly better than what was done: the draft search (as in the Sandbox and
+// live drafts) for that one turn, from the board as it stood (bans and picks so
+// far, fearless locks), each option played out to the end of the draft. The
+// model only knows games before this one. It learns the champions, matchups
+// and pairs from this game's season: 2027 games use the draft model's own start,
+// earlier seasons get a copy trained on their own games, used only here.
+const MH_SHOULD_MIN = 0.01, MH_SHOULD_GAMES = 300;
+let _mhDm = null, _mhDmBusy = null;
+const _mhShould = new Map();
+function mhDraftModelFor(e) {
+  if (!window.labApi || !labApi.ready()) return { wait: true };
+  const games = labApi.cleanGames(); if (!games || !games.length) return { wait: true };
+  const d = String(e.date || "").slice(0, 10), yr = d.slice(0, 4), off = draftSeasonFrom();
+  const from = off < "9999" && off.slice(0, 4) === yr ? off : yr + "-01-01";
+  const key = d + "|" + from + "|" + games.length + "|" + (labApi.runStamp ? labApi.runStamp() : "");
+  if (_mhDm && _mhDm.key === key) return _mhDm;
+  if (_mhDmBusy === key) return { wait: true };
+  _mhDmBusy = key;
+  (async () => {
+    const model = new LAB_EXTRA.DraftPairs({ from }), roles = [];
+    let n = 0;
+    for (const g of games) {
+      if (String(g.date || "").slice(0, 10) >= d) continue;
+      rolePoolAdd(roles, g); model.learn(g, model.predict(g));
+      if (++n % 1500 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+    _mhDm = { key, model, roles, g: games.find(x => x.id === e.id) || null };
+    _mhDmBusy = null; _mhShould.clear();
+    if (_doEdit && _doEdit.id === e.id) mhRepaint(e.id);
+  })();
+  return { wait: true };
+}
+// Turn i of the order being tapped: what the model would have done, and by how
+// much (win chance, played out) it beats what was done. null: nothing to say.
+function mhShouldHave(e, ed, i, M) {
+  const v = ed.seq[i]; if (!v || !ed.f) return null;
+  const ck = [e.id, ed.f, ed.seq.slice(0, i + 1).join(","), M.key].join("|");
+  if (_mhShould.has(ck)) return _mhShould.get(ck);
+  const K = LAB.champKey, F = ed.f, S = engOpp(F), sideOf = j => DRAFT_SEQ[j][0] === "F" ? F : S, d = String(e.date || "").slice(0, 10);
+  const roleOf = (sd, k) => (e.champions?.[sd] || []).findIndex(c => normChamp(c) === k);
+  // The Lab may store this game the other way round; its blue chance follows.
+  let z0 = 0;
+  if (M.g && M.g.champs) {
+    const aB = (e.champions?.blue || []).map(K), same = aB.every((c, j) => c === M.g.champs.blue[j]);
+    const z = engLogit(M.model.base.predict(M.g)); z0 = same ? z : -z;
+  }
+  const taps = new Set(ed.seq.filter(Boolean).map(K));
+  let locked = new Set([...fearlessLockedFor(e).locked].map(K).filter(Boolean));
+  if ([...taps].some(c => locked.has(c))) locked = new Set();
+  const ctx = { E: { addZ: (ch, sd, j, c) => M.model.addZ(ch, sd, j, c) }, roles: M.roles, date: d };
+  const st = { champs: { blue: [null, null, null, null, null], red: [null, null, null, null, null] }, out: locked, z: z0 };
+  for (let j = 0; j < i; j++) {
+    const x = ed.seq[j]; if (!x) continue;
+    const sd = sideOf(j);
+    if (DRAFT_SEQ[j][1] === "pick") { const r = roleOf(sd, x); if (r >= 0) engApply(ctx, st, sd, "pick", { i: r, c: K(x) }); else st.out.add(K(x)); }
+    else st.out.add(K(x));
+  }
+  const kind = DRAFT_SEQ[i][1], side = sideOf(i), act = K(v);
+  const end = x => { const t = engClone(st); engApply(ctx, t, side, kind, x); const z = engPlayout(ctx, t, i + 1, F); return side === "blue" ? engSig(z) : 1 - engSig(z); };
+  let res = null;
+  if (kind === "pick") {
+    const r = roleOf(side, v);
+    if (r >= 0) {
+      const cands = engCands(ctx, st, side, { i: r, c: act }).filter((x, j) => j < ENG_TOP || x.keep);
+      const vals = cands.map(x => ({ x, p: end(x) })), mine = vals.find(y => y.x.c === act && y.x.i === r);
+      const best = vals.reduce((a, b) => (b.p > a.p ? b : a), vals[0]);
+      if (mine && best && best.x.c !== act) res = { gap: best.p - mine.p, c: best.x.c, i: best.x.i, kind };
+    }
+  } else {
+    const opts = engCands(ctx, st, engOpp(side)).slice(0, ENG_TOP).map(x => x.c);
+    if (!opts.includes(act)) opts.push(act);
+    const vals = opts.map(c => ({ c, p: end({ c }) })), mine = vals.find(y => y.c === act);
+    const best = vals.reduce((a, b) => (b.p > a.p ? b : a), vals[0]);
+    if (mine && best && best.c !== act) res = { gap: best.p - mine.p, c: best.c, kind };
+  }
+  if (res && res.gap < MH_SHOULD_MIN) res = null;
+  _mhShould.set(ck, res);
+  return res;
+}
+function mhShouldHtml(e, ed) {
+  const k = ed.seq.length; if (!ed.f || !k) return "";
+  const M = mhDraftModelFor(e);
+  if (M.wait) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view is loading\u2026</div>`;
+  if (M.model.n < MH_SHOULD_GAMES) return `<div style="font-size:10.5px;color:var(--muted);margin:4px 0;">The model's view starts once ${MH_SHOULD_GAMES} games of this season come before the game (${M.model.n} so far).</div>`;
+  const F = ed.f, S = engOpp(F), sideOf = j => DRAFT_SEQ[j][0] === "F" ? F : S, RN = ["top", "jungle", "mid", "bot", "support"];
+  const lines = [];
+  for (let i = 0; i < k; i++) {
+    let r = null; try { r = mhShouldHave(e, ed, i, M); } catch (err) {}
+    if (!r) continue;
+    const sd = sideOf(i), nth = ed.seq.slice(0, i).filter((x, j) => DRAFT_SEQ[j][1] === r.kind && sideOf(j) === sd).length + 1;
+    lines.push(`<div style="font-size:11px;margin:2px 0;"><b style="color:${sd === "blue" ? "var(--blue)" : "var(--red)"};">${drEsc(sd === "blue" ? e.blueTeam : e.redTeam)}</b> ${r.kind} ${nth} (${drEsc(champDisplay(ed.seq[i]))}): should've ${r.kind === "pick" ? "picked" : "banned"} <b>${drEsc(engName(r.c))}</b>${r.kind === "pick" ? ` (${RN[r.i]})` : ""} <span style="color:var(--muted);">+${(r.gap * 100).toFixed(1)}%</span></div>`);
+  }
+  return lines.length ? `<div style="margin:6px 0 2px;">${lines.join("")}</div>` : "";
+}
 function mhDoEditorHtml(e) {
   const ed = _doEdit, id = mhJsId(e.id), team = sd => drEsc(sd === "blue" ? e.blueTeam : e.redTeam);
   const col = sd => sd === "blue" ? "var(--blue)" : "var(--red)";
@@ -11001,6 +11093,7 @@ function mhDoEditorHtml(e) {
     };
     const row = (label, from, to) => { const c = []; for (let i = from; i <= to; i++) c.push(cell(i)); return `<div class="do-row"><span class="do-lab">${label}</span><span class="do-cells">${c.join("")}</span></div>`; };
     h += `<div style="margin-top:8px;">${row("Bans", 0, 5)}${k > 5 ? row("Picks", 6, 11) : ""}${k > 11 ? row("Bans", 12, 15) : ""}${k > 15 ? row("Picks", 16, 19) : ""}</div>`;
+    h += mhShouldHtml(e, ed);
     if (k > 6) h += `<div style="font-size:10.5px;color:var(--muted);">Tap a pick to mark it flex (\u21C4); dashed ones were played in more than one role.</div>`;
     if (k) h += `<button class="btn btn-ghost" style="font-size:10.5px;padding:1px 8px;margin:4px 0;" onclick="mhDoUndo()">Undo</button>`;
     if (k < DRAFT_SEQ.length) {
@@ -11092,18 +11185,8 @@ function fsTookOf(e, side, first, store) {
 let _fsPrevIdx = null;
 function fsPrevGame(e) {
   const n = Number(e.gameNumber) || 0; if (n < 2) return null;
-  const all = loadAllGameDataWithPreseason();
-  if (!_fsPrevIdx || _fsPrevIdx.k !== _allGamesKey || _fsPrevIdx.n !== all.length) {
-    const m = new Map();
-    for (const x of all) {
-      const g = Number(x.gameNumber) || 0; if (!g) continue;
-      const k = String(x.date || "").slice(0, 10) + "|" + [teamKey(x.blueTeam), teamKey(x.redTeam)].sort().join("~") + "|" + g;
-      if (!m.has(k)) m.set(k, x);
-    }
-    _fsPrevIdx = { k: _allGamesKey, n: all.length, m };
-  }
-  const day = String(e.date || "").slice(0, 10), pair = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
-  return _fsPrevIdx.m.get(day + "|" + pair + "|" + (n - 1)) || null;
+  const sr = seriesOfGame(e); if (!sr) return null;   // the series, even when its games are dated a day apart
+  return sr.games.find(x => (Number(x.gameNumber) || 0) === n - 1) || null;
 }
 // { side, how: "you" | "rule" } or null when it's still to enter.
 function fsChooserOf(e, store) {
@@ -19760,6 +19843,78 @@ function dupCleanKey(e) {
   }
   return dedupKey(e);
 }
+// A game's ten champions as one key (each side's five, sides in either order).
+// Two genuinely different games never share all ten (see autoDedupeBulk), so
+// the same ten within a day is one game, whatever its date or team spellings.
+function draftFingerprint(champs) {
+  const k = c => String(normChamp(c) || c || "").toLowerCase().replace(/[^a-z]/g, "")
+    .replace(/^wukong$/, "monkeyking").replace(/^nunuwillump$/, "nunu").replace(/^renataglasc$/, "renata");
+  const b = ((champs && champs.blue) || []).filter(Boolean).map(k).filter(Boolean).sort();
+  const r = ((champs && champs.red)  || []).filter(Boolean).map(k).filter(Boolean).sort();
+  if (b.length !== 5 || r.length !== 5) return null;
+  return [b.join(","), r.join(",")].sort().join("|");
+}
+// ── Series ───────────────────────────────────────────────────────────────────
+// Which games make up one series. Games within a day of each other between the
+// same two teams belong together, in game-number order: one series can be
+// dated a day apart (imports carry the match's UTC date, games you log by hand
+// your own day). Where a game number shows up twice with different drafts, or
+// unnumbered games sit on different days, there really are two series, and the
+// day decides. Two copies of one game (same number, same draft) count once.
+function seriesClusters(list) {
+  const dayOf = e => Math.floor(Date.parse(String(e.date || "").slice(0, 10) + "T00:00:00Z") / 864e5);
+  const xs = [];
+  for (const e of list) { const d = dayOf(e); if (isFinite(d)) xs.push({ e, d, n: Number(e.gameNumber) || 0, fp: draftFingerprint(e.champions) }); }
+  xs.sort((a, b) => a.d - b.d || a.n - b.n);
+  const comps = []; let cur = null;
+  for (const x of xs) { if (!cur || x.d - cur[cur.length - 1].d > 1) comps.push(cur = []); cur.push(x); }
+  const same = (a, b) => !!a.n && a.n === b.n && (!a.fp || !b.fp || a.fp === b.fp);
+  const out = [];
+  const build = grp => {
+    grp.sort((a, b) => (a.n || 999) - (b.n || 999) || a.d - b.d);
+    let sr = null;
+    for (const x of grp) {
+      const rep = sr && sr.reps.find(r => same(r, x));
+      if (rep) { sr.all.push(x.e); continue; }
+      const last = sr && sr.reps[sr.reps.length - 1];
+      if (!sr || (x.n && last && last.n && x.n <= last.n)) { sr = { reps: [], all: [] }; out.push(sr); }
+      sr.reps.push(x); sr.all.push(x.e);
+    }
+  };
+  for (const comp of comps) {
+    const seen = new Map(); let clash = false;
+    const blankDays = new Set(comp.filter(x => !x.n).map(x => x.d));
+    if (blankDays.size > 1) clash = true;
+    for (const x of comp) { if (clash || !x.n) continue; const p = seen.get(x.n); if (p && !same(p, x)) clash = true; else if (!p) seen.set(x.n, x); }
+    if (!clash) build(comp.slice());
+    else { const byDay = new Map(); for (const x of comp) (byDay.get(x.d) || byDay.set(x.d, []).get(x.d)).push(x); [...byDay.keys()].sort((a, b) => a - b).forEach(d => build(byDay.get(d))); }
+  }
+  return out.map(sr => {
+    const d0 = Math.min(...sr.reps.map(r => r.d));
+    return { games: sr.reps.map(r => r.e), all: sr.all, day: new Date(d0 * 864e5).toISOString().slice(0, 10), lastDay: Math.max(...sr.reps.map(r => r.d)) };
+  }).sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+}
+// Every stored game's series, by team pairing (rebuilt when the games change).
+let _serIdx = null;
+function seriesIndex() {
+  const all = loadAllGameDataWithPreseason(), key = _allGamesKey + "|" + all.length;
+  if (_serIdx && _serIdx.key === key) return _serIdx;
+  const byPair = new Map();
+  for (const e of all) {
+    if (e.isStandaloneBet || !e.date) continue;
+    const k = [teamKey(e.blueTeam), teamKey(e.redTeam)].sort().join("~");
+    (byPair.get(k) || byPair.set(k, []).get(k)).push(e);
+  }
+  const of = new Map(), pairSeries = new Map();
+  for (const [k, list] of byPair) {
+    const ss = seriesClusters(list);
+    for (const sr of ss) { sr.key = sr.day + "|" + k; for (const e of sr.all) of.set(e.id, sr); }
+    pairSeries.set(k, ss);
+  }
+  _serIdx = { key, of, pairSeries };
+  return _serIdx;
+}
+function seriesOfGame(e) { try { return (e && seriesIndex().of.get(e.id)) || null; } catch (err) { return null; } }
 let _dedupeBusy = false;
 function autoDedupeBulk() {
   if (isTestCopy()) return 0;
@@ -19801,14 +19956,7 @@ function autoDedupeBulk() {
     // draft doesn't disagree: across 6,571 imported games, two genuinely
     // different games never shared all ten champions. Same ten, within a day,
     // is one game.
-    const draftFp = e => {
-      const k = c => String(normChamp(c) || c || "").toLowerCase().replace(/[^a-z]/g, "")
-        .replace(/^wukong$/, "monkeyking").replace(/^nunuwillump$/, "nunu").replace(/^renataglasc$/, "renata");
-      const b = ((e.champions && e.champions.blue) || []).filter(Boolean).map(k).filter(Boolean).sort();
-      const r = ((e.champions && e.champions.red)  || []).filter(Boolean).map(k).filter(Boolean).sort();
-      if (b.length !== 5 || r.length !== 5) return null;
-      return [b.join(","), r.join(",")].sort().join("|");
-    };
+    const draftFp = e => draftFingerprint(e.champions);
     const dayNum = d => Math.floor(Date.parse(String(d || "").slice(0, 10) + "T00:00:00Z") / 86400000);
     const byDraft = new Map();
     for (const e of personal) {
@@ -21258,17 +21406,7 @@ function storedSeries(list) {
     by.get(k).push(e);
   }
   const out = [];
-  for (const lst of by.values()) {
-    lst.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : (+x.gameNumber || 0) - (+y.gameNumber || 0)));
-    let cur = [];
-    const flush = () => { if (cur.length) out.push(seriesShape(cur)); cur = []; };
-    for (const e of lst) {
-      const p = cur[cur.length - 1];
-      if (p && (_scDay(e.date) - _scDay(p.date) > 1 || ((+e.gameNumber || 0) && (+e.gameNumber || 0) <= (+p.gameNumber || 0)))) flush();
-      cur.push(e);
-    }
-    flush();
-  }
+  for (const lst of by.values()) for (const sr of seriesClusters(lst)) out.push(seriesShape(sr.games));
   return out;
 }
 function seriesShape(games) {
@@ -22169,7 +22307,7 @@ function rosterLineupsForLab(latest, R) {
   const entryFor = (T, prev) => {
     const names = ROSTER_ROLES.map(ro => (T.lineup[ro] || {}).n || "");
     if (names.filter(Boolean).length < 5) return null;            // a full five only
-    const players = names.map(handleOf);
+    const players = names.map(n => { const h = handleOf(n); try { return LAB.identKeyOf(h, T.key); } catch (e) { return h; } });
     names.forEach((n, i) => { if (disp && !disp.has(players[i])) disp.set(players[i], rosterShowName(n)); });
     return { name: prev ? prev.name : (T.name || T.key), players, league: T.league || (prev && prev.league) || "", date: prev ? prev.date : "", src: "rosters", key: T.key };
   };
@@ -35093,6 +35231,41 @@ async function runAutoLog(silent = true, opt) {
   }
   let rechecked = 0, recheckQueued = 0, repairAdded = 0;
   const corrections = new Map();
+  // Stored games by their ten champions. A Riot game already stored under
+  // another date or team spelling (your own copy, or an older source's) is
+  // recognised by its draft, so no second copy is made for the duplicate
+  // clean-up to remove and the next run to bring back.
+  const fpIdx = new Map();
+  const fpDay = d => Math.floor(Date.parse(String(d || "").slice(0, 10) + "T00:00:00Z") / 864e5);
+  try {
+    for (const e of loadAllGameData()) {
+      if (e.isStandaloneBet) continue;
+      const f = draftFingerprint(e.champions); if (!f) continue;
+      (fpIdx.get(f) || fpIdx.set(f, []).get(f)).push({ e, d: fpDay(e.date) });
+    }
+  } catch (e) {}
+  // Stored Riot games still missing champions, players or a result: their
+  // series are read again, and whatever the new read has fills them in.
+  const nn = a => (Array.isArray(a) ? a.filter(Boolean).length : 0);
+  const lacking = e => nn(e.champions?.blue) + nn(e.champions?.red) < 10 || nn(e.players?.blue) + nn(e.players?.red) < 10 || !e.actualWinner;
+  const incompleteKeys = new Set();
+  for (const e of storedByRiot.values()) if (!e.manual && lacking(e)) {
+    incompleteKeys.add(loggedGameKey(e.date, e.blueTeam, e.redTeam));
+    incompleteKeys.add(loggedGameKey(e.date, resolveTeam(e.blueTeam), resolveTeam(e.redTeam)));
+  }
+  // The recorder labels each game's winner from the live series score as it
+  // ends, so a game it recorded doesn't need its result guessed afterwards.
+  try { if (!_statLines) await statLoadAll(); } catch (e) {}
+  const recWinner = (gid, bc, rc) => {
+    try {
+      const L = _statLines && _statLines.get(String(gid));
+      if (!L || (L.winner !== "blue" && L.winner !== "red")) return null;
+      const lb = String(L.blue || "").toUpperCase().trim(), lr = String(L.red || "").toUpperCase().trim();
+      if (lb && lb === rc && lr === bc) return L.winner === "blue" ? "red" : "blue";
+      if (lb && lb !== bc) return null;      // can't tell which way round
+      return L.winner;
+    } catch (e) { return null; }
+  };
 
   const progress = msg => {
     const n = document.getElementById("bl-autolog");
@@ -35155,7 +35328,8 @@ async function runAutoLog(silent = true, opt) {
         if (t.length >= 2 && played) {
           const lk = loggedGameKey(date, t[0].code || t[0].name, t[1].code || t[1].name);
           const seen = loggedIdx.get(lk);
-          const yoursNeed = handNeed.has(lk) || handNeed.has(loggedGameKey(date, resolveTeam(t[0].code || t[0].name), resolveTeam(t[1].code || t[1].name)));
+          const lkR = loggedGameKey(date, resolveTeam(t[0].code || t[0].name), resolveTeam(t[1].code || t[1].name));
+          const yoursNeed = handNeed.has(lk) || handNeed.has(lkR) || incompleteKeys.has(lk) || incompleteKeys.has(lkR);
           if (seen && [...seen].filter(v => v != null).length >= played && !yoursNeed) {
             if (open) continue;
             if (!recheck.has(lk) || recheckQueued >= RECHECK_PER_RUN) continue;
@@ -35240,7 +35414,15 @@ async function runAutoLog(silent = true, opt) {
             const kw = g.number != null ? knownWin.get(loggedGameKey(date, rb, rr) + "#" + g.number) : null;
             known = kw ? (kw === rb ? "blue" : kw === rr ? "red" : null) : null;
           } catch(e) {}
-          rows.push({ g, bc, rc, blueCode, redCode, stored, champions, players, playerIds, patch, feedWinner, feedWeight, known });
+          if (!known) known = recWinner(g.id, bc, rc);
+          // Stored already: under this Riot id, or the same ten champions within a day.
+          let isStored = stored || storedByRiot.has(String(g.id)), twin = null;
+          if (!isStored) {
+            const f = draftFingerprint(champions), d0 = fpDay(date);
+            const hit = f ? (fpIdx.get(f) || []).find(x => Math.abs(x.d - d0) <= 1) : null;
+            if (hit) { isStored = true; twin = hit.e; }
+          }
+          rows.push({ g, bc, rc, blueCode, redCode, stored: isStored, twin, champions, players, playerIds, patch, feedWinner, feedWeight, known });
         }
 
         if (open) resolveOpenSeriesWinners(rows, matchTeams.map(t => [String(t.code || t.name || "").toUpperCase(), t.result?.gameWins || 0]));
@@ -35254,11 +35436,15 @@ async function runAutoLog(silent = true, opt) {
           if (!r.stored) continue;
           let h = handByRiot.get(String(r.g.id)) || null;
           if (!h) { h = handByKey.get(loggedGameKey(date, resolveTeam(r.bc), resolveTeam(r.rc)) + "#" + String(r.g.number ?? "")) || null; if (h && h.gameId && String(h.gameId) !== String(r.g.id)) h = null; }
+          if (!h && r.twin && !r.twin.isBulkImport && !r.twin.isStandaloneBet) { h = r.twin; if (h.gameId && String(h.gameId) !== String(r.g.id)) h = null; }
           if (!h) continue;
           const p = handPatch.get(h.id) || {};
           if (!h.gameId) p.gameId = String(r.g.id);
           const up = t => String(resolveTeam(t) || t || "").toUpperCase().trim();
-          const flip = up(r.bc) === up(h.redTeam) && up(r.bc) !== up(h.blueTeam);
+          const fullD = c => c && nn(c.blue) === 5 && nn(c.red) === 5;
+          const flip = fullD(r.champions) && fullD(h.champions)
+            ? champSetKey(r.champions.blue) === champSetKey(h.champions.red) && champSetKey(r.champions.blue) !== champSetKey(h.champions.blue)
+            : up(r.bc) === up(h.redTeam) && up(r.bc) !== up(h.blueTeam);
           const fp = r.players || {};
           if (!(h.players?.blue || []).some(Boolean) && (fp.blue || []).length === 5 && (fp.red || []).length === 5) p.players = flip ? { blue: fp.red, red: fp.blue } : { blue: fp.blue, red: fp.red };
           if (!h.actualWinner && r.winner && r.conf === "certain" && String(h.date || "") >= "2027-01-01") { p.actualWinner = flip ? (r.winner === "blue" ? "red" : "blue") : r.winner; p.autoResolved = true; }
@@ -35273,7 +35459,23 @@ async function runAutoLog(silent = true, opt) {
           const rank = { certain: 3, derived: 2, inferred: 1 };
           if (old.actualWinner === r.winner && (rank[old.winnerConfidence] || 0) >= rank[r.conf]) continue;
           if (old.actualWinner && old.actualWinner !== r.winner && (rank[old.winnerConfidence] || 0) > rank[r.conf]) continue;
-          corrections.set(old.id, { actualWinner: r.winner, winnerConfidence: r.conf });
+          corrections.set(old.id, { ...(corrections.get(old.id) || {}), actualWinner: r.winner, winnerConfidence: r.conf });
+        }
+        // Stored copies missing champions, players, player ids or the patch get
+        // them from this read, when it has them in full.
+        for (const r of rows) {
+          if (!r.stored) continue;
+          const old = storedByRiot.get(String(r.g.id));
+          if (!old || old.manual) continue;
+          const up = t => String(resolveTeam(t) || t || "").toUpperCase().trim();
+          const flip = up(r.bc) === up(old.redTeam) && up(r.bc) !== up(old.blueTeam);
+          const sw = o => flip ? { blue: o.red, red: o.blue } : { blue: o.blue, red: o.red };
+          const p = {};
+          if (nn(old.champions?.blue) + nn(old.champions?.red) < 10 && nn(r.champions.blue) === 5 && nn(r.champions.red) === 5) p.champions = sw(r.champions);
+          if (nn(old.players?.blue) + nn(old.players?.red) < 10 && nn(r.players.blue) === 5 && nn(r.players.red) === 5) p.players = sw(r.players);
+          if (!old.playerIds && r.playerIds) p.playerIds = r.playerIds;
+          if (!old.patch && r.patch) p.patch = r.patch;
+          if (Object.keys(p).length) corrections.set(old.id, { ...(corrections.get(old.id) || {}), ...p });
         }
         rechecked++;
 
@@ -41622,6 +41824,67 @@ const LAB = (() => {
   }
   const stripTag = (name, tags) => stripTagRaw(name, tags).toLowerCase();
 
+  // ── Who's who ──────────────────────────────────────────────────────────────
+  // Players are known by name, and a name isn't a person: one player shows up
+  // under several names (a typo, a team tag left on, a renamed account) and two
+  // players can share one. Riot's player ids settle it where a game carries
+  // them: each id is one player, under the name it's seen with most (a second
+  // player with that name gets "name#2"). A name seen without an id goes to the
+  // player it belongs to on that team, else the one player it means. Names that
+  // differ only by spaces or punctuation are one player. Used only when the
+  // walk-forward test says it predicts at least as well (runAllAsync).
+  const squash = h => String(h || "").replace(/[\s._'\-]/g, "");
+  const upT = t => String(t || "").toUpperCase().trim();
+  let ident = null, identNote = null;
+  function buildIdentity(games) {
+    const hp = new Map(), cnt = new Map();
+    for (const g of games) for (const sd of ["blue", "red"]) g[sd].forEach((h, i) => {
+      cnt.set(h, (cnt.get(h) || 0) + 1);
+      const pid = g._ids && g._ids[sd][i]; if (!pid) return;
+      const m = hp.get(h) || new Map(); m.set(pid, (m.get(pid) || 0) + 1); hp.set(h, m);
+    });
+    const pn = new Map();
+    for (const [h, m] of hp) for (const [pid, n] of m) { const q = pn.get(pid) || new Map(); q.set(h, (q.get(h) || 0) + n); pn.set(pid, q); }
+    const pidKey = new Map(), taken = new Map();
+    const byWeight = [...pn].map(([pid, q]) => [pid, [...q].sort((a, b) => b[1] - a[1])[0][0], [...q.values()].reduce((a, b) => a + b, 0)]).sort((a, b) => b[2] - a[2]);
+    for (const [pid, nm, w] of byWeight) {
+      if (w < 3) continue;
+      const k = taken.has(nm) ? nm + "#" + (taken.get(nm) + 1) : nm;
+      taken.set(nm, (taken.get(nm) || 0) + 1); pidKey.set(pid, k);
+    }
+    const nameId = new Map();
+    for (const [h, m] of hp) { const big = [...m].filter(([pid, n]) => n >= 3 && pidKey.has(pid)); if (big.length === 1) nameId.set(h, big[0][0]); }
+    const nt = new Map();
+    for (const g of games) for (const sd of ["blue", "red"]) {
+      const team = upT(sd === "blue" ? g.blue_team : g.red_team);
+      g[sd].forEach((h, i) => { const pid = g._ids && g._ids[sd][i]; if (!pid || !pidKey.has(pid)) return; const k = h + "|" + team; const m = nt.get(k) || new Map(); m.set(pid, (m.get(pid) || 0) + 1); nt.set(k, m); });
+    }
+    const nameTeam = new Map(); for (const [k, m] of nt) nameTeam.set(k, [...m].sort((a, b) => b[1] - a[1])[0][0]);
+    const best = new Map(); for (const [h, c] of cnt) { const q = squash(h); const b = best.get(q); if (!b || c > cnt.get(b)) best.set(q, h); }
+    return { pidKey, nameId, nameTeam, best, names: [...cnt.keys()] };
+  }
+  function identKey(I, h, team, pid) {
+    if (!I) return h;
+    if (pid && I.pidKey.has(pid)) return I.pidKey.get(pid);
+    const t = team ? I.nameTeam.get(h + "|" + upT(team)) : null; if (t) return I.pidKey.get(t);
+    const p = I.nameId.get(h); if (p) return I.pidKey.get(p);
+    const b = I.best.get(squash(h));
+    if (b && b !== h) { const pb = I.nameId.get(b); return pb ? I.pidKey.get(pb) : b; }
+    return h;
+  }
+  function withIdentity(set, I) {
+    let changed = 0;
+    const games = set.games.map(g => {
+      const map = sd => g[sd].map((h, i) => { const k = identKey(I, h, sd === "blue" ? g.blue_team : g.red_team, g._ids && g._ids[sd][i]); if (k !== h) changed++; return k; });
+      return { ...g, blue: map("blue"), red: map("red") };
+    });
+    const display = new Map(set.display);
+    for (const g of games) for (const k of [...g.blue, ...g.red]) if (!display.has(k)) { const base = k.replace(/#\d+$/, ""); display.set(k, set.display.get(base) || base); }
+    return { set: { ...set, games, display }, changed };
+  }
+  // The name a player has in the models, for a name and team from anywhere else.
+  const playerKey = (name, tags, team) => identKey(ident, stripTag(name, tags || []), team, null);
+
   function prefixTeam(names, tags) {
     const votes = new Map();
     for (const nm of names) {
@@ -41695,6 +41958,7 @@ const LAB = (() => {
       games.push({
         id: x.id, date: x.date, league: x.league || "", event: x.eventContext || "",
         gnum: x.gameNumber || 0, blue_team: r.bt, red_team: r.rt,
+        _ids: x.playerIds ? { blue: r.bp.map(n => x.playerIds[n] || null), red: r.rp.map(n => x.playerIds[n] || null) } : null,
         blue: r.bp.map(n => stripTag(n, tags)), red: r.rp.map(n => stripTag(n, tags)),
         blue_won: x.actualWinner === "blue" ? 1 : 0, src: r.src || "unlabelled",
         patch: (() => { try { return typeof patchForEntry === "function" ? String((patchForEntry(x) || {}).patch || "") : ""; } catch (e) { return ""; } })(),
@@ -41952,10 +42216,42 @@ const LAB = (() => {
 
   // The same training, giving the page a turn between steps and every 40 ms
   // inside one, so the app never locks up while the models learn. Same results.
+  const IDENT_KEY = "draftlogger_lab_identity_v1";
+  // Plain names against who's-who, on the player-ratings model walked forward
+  // over the same games: who's-who is used if its log loss on games from 2025
+  // on is no worse. The verdict is kept a week, or until the games grow by 3%.
+  async function identityVerdict(plain, withI, pause) {
+    let kept = null; try { kept = JSON.parse(localStorage.getItem(IDENT_KEY) || "null"); } catch (e) {}
+    const n = plain.games.length;
+    if (kept && Date.now() - kept.at < 7 * 864e5 && Math.abs(n - kept.n) <= n * 0.03) return kept;
+    const ll = async games => {
+      const m = new PlayerRatings(); let s = 0, c = 0, t = Date.now();
+      for (const g of games) {
+        const p = Math.min(0.99, Math.max(0.01, m.predict(g)));
+        if (String(g.date) >= "2025-01-01") { s -= g.blue_won ? Math.log(p) : Math.log(1 - p); c++; }
+        m.learn(g, p);
+        if (Date.now() - t > 40) { await pause(); t = Date.now(); }
+      }
+      return c ? s / c : 0;
+    };
+    const a = await ll(plain.games), b = await ll(withI.games);
+    const v = { at: Date.now(), n, plain: +a.toFixed(5), ident: +b.toFixed(5), on: b <= a + 0.0002 };
+    try { localStorage.setItem(IDENT_KEY, JSON.stringify(v)); } catch (e) {}
+    return v;
+  }
   async function runAllAsync(bulk, pause) {
     const drive = async it => { let r = it.next(), t = Date.now(); while (!r.done) { if (Date.now() - t > 40) { await pause(); t = Date.now(); } r = it.next(); } return r.value; };
-    const all = await drive(cleanGen(bulk, true)); await pause();
-    const noOE = await drive(cleanGen(bulk, false)); await pause();
+    let all = await drive(cleanGen(bulk, true)); await pause();
+    let noOE = await drive(cleanGen(bulk, false)); await pause();
+    ident = null; identNote = null;
+    try {
+      const I = buildIdentity(all.games), w = withIdentity(all, I);
+      if (w.changed) {
+        const v = await identityVerdict(all, w.set, pause);
+        identNote = { ...v, merged: I.names.filter(h => identKey(I, h, null, null) !== h).length, split: [...I.pidKey.values()].filter(k => /#\d+$/.test(k)).length };
+        if (v.on) { ident = I; all = w.set; noOE = withIdentity(noOE, I).set; }
+      }
+    } catch (e) { ident = null; }
     const sets = { all, noOE }, results = [];
     for (const v of VARIANTS) {
       const model = v.make(), games = sets[v.data].games, preds = new Map();
@@ -41970,7 +42266,9 @@ const LAB = (() => {
     return { all, noOE, results };
   }
 
-  return { clean, noDraftWhy, stripTag, champKey, PlayerRatings, TeamElo, TeamRecord, AlwaysBlue, VARIANTS, walk, score, calibration, seriesProb, runAll, runAllAsync, MAJORS, INTERNATIONAL, isIntlGame,
+  return { clean, noDraftWhy, stripTag, playerKey, identKeyOf: (h, team) => identKey(ident, h, team, null),
+    identityAliases: () => ident ? ident.names.map(h => [h, identKey(ident, h, null, null)]).filter(([h, k]) => h !== k) : [],
+    identityInfo: () => identNote, champKey, PlayerRatings, TeamElo, TeamRecord, AlwaysBlue, VARIANTS, walk, score, calibration, seriesProb, runAll, runAllAsync, MAJORS, INTERNATIONAL, isIntlGame,
     PR_DEFAULTS, setTuned, tunedNow };
 })();
 if (typeof module !== "undefined") module.exports = LAB;
@@ -42952,7 +43250,7 @@ LAB.VARIANTS.push(
     const tags = [d.blue, d.red];
     const g = { date: new Date().toISOString().slice(0, 10), league: (ra || rb || {}).league || "",
       blue_team: ra ? ra.name : d.blue, red_team: rb ? rb.name : d.red,
-      blue: d.names.blue.map(n => LAB.stripTag(n, tags)), red: d.names.red.map(n => LAB.stripTag(n, tags)),
+      blue: d.names.blue.map(n => LAB.playerKey(n, tags, d.blue)), red: d.names.red.map(n => LAB.playerKey(n, tags, d.red)),
       champs: { blue: d.champs.blue.map(LAB.champKey), red: d.champs.red.map(LAB.champKey) } };
     const sig = z => 1 / (1 + Math.exp(-z)), lg = p => Math.log(p / (1 - p));
     const out = new Map();
@@ -43322,6 +43620,9 @@ LAB.VARIANTS.push(
       }
     }
     h += `<div class="tiny muted" style="margin-top:4px">Champion settings are left as they are.</div></div>`;
+    // Who's who (see buildIdentity in the Lab).
+    const idn = LAB.identityInfo && LAB.identityInfo();
+    if (idn) h += `<div style="border-top:1px solid var(--border);margin-top:10px;padding-top:8px" class="small${idn.on ? "" : " muted"}">Players by Riot id: ${idn.merged} name${idn.merged === 1 ? "" : "s"} folded into the player they belong to, ${idn.split} shared name${idn.split === 1 ? "" : "s"} split. ${idn.on ? `In use (log loss ${idn.plain.toFixed(4)} \u2192 ${idn.ident.toFixed(4)} on games from 2025).` : `Not in use: it predicted worse (${idn.plain.toFixed(4)} \u2192 ${idn.ident.toFixed(4)}).`}</div>`;
     el.innerHTML = h;
   }
 
@@ -43589,7 +43890,7 @@ LAB.VARIANTS.push(
         const sd = d.blue === code ? "blue" : d.red === code ? "red" : null;
         if (!sd) return null;
         const known = R.roster.get(d[sd === "blue" ? "red" : "blue"]);
-        return { name: code, league: known ? known.league : "", date: "", live: true, players: d.names[sd].map(n => LAB.stripTag(n, [d.blue, d.red])) };
+        return { name: code, league: known ? known.league : "", date: "", live: true, players: d.names[sd].map(n => LAB.playerKey(n, [d.blue, d.red], sd === "blue" ? d.blue : d.red)) };
       };
       const rA = R.roster.get(a) || fromDraft(a), rB = R.roster.get(b) || fromDraft(b);
       const probs = R.results.map(r => ({ r, p: matchProb(r, rA, rB) }));
@@ -44117,7 +44418,7 @@ LAB.VARIANTS.push(
     let pv = 0, thin = 0;
     for (const [list, t] of [[bp, blueTeam], [rp, redTeam]]) for (const x of list) {
       const v = labApi.ratingVar(x, t, ""); if (v == null) return null;
-      pv += v; if ((pre.model.n.get(LAB.stripTag(x, [t])) || 0) < 15) thin++;
+      pv += v; if ((pre.model.n.get(LAB.playerKey(x, [t], t)) || 0) < 15) thin++;
     }
     let v = sc * sc * pv / 25, gap = null;
     let LA = null, LB = null; try { LA = teamHomeLeagueAll(blueTeam); LB = teamHomeLeagueAll(redTeam); } catch (e) {}
@@ -44217,8 +44518,8 @@ LAB.VARIANTS.push(
     const tags = [o.blueTeam, o.redTeam];
     const ra = findRoster(o.blueTeam), rb = findRoster(o.redTeam);
     const five = a => (a || []).filter(Boolean).length === 5;
-    const bp = five(o.bluePlayers) ? o.bluePlayers.map(n => LAB.stripTag(n, tags)) : ra ? ra.players : null;
-    const rp = five(o.redPlayers) ? o.redPlayers.map(n => LAB.stripTag(n, tags)) : rb ? rb.players : null;
+    const bp = five(o.bluePlayers) ? o.bluePlayers.map(n => LAB.playerKey(n, tags, o.blueTeam)) : ra ? ra.players : null;
+    const rp = five(o.redPlayers) ? o.redPlayers.map(n => LAB.playerKey(n, tags, o.redTeam)) : rb ? rb.players : null;
     if (!bp || !rp) return { missing: [!bp && o.blueTeam, !rp && o.redTeam].filter(Boolean) };
     const hasDraft = five(o.champs && o.champs.blue) && five(o.champs && o.champs.red);
     const g = { date: new Date().toISOString().slice(0, 10), league: o.league || (ra || rb || {}).league || "",
@@ -44373,13 +44674,13 @@ let _rvCache = null;
     playerRating: (name, team, league) => {
       const R = state.run; if (!R) return null;
       const pre = R.results.find(r => r.id === "players");
-      return pre && pre.model ? pre.model.rating(LAB.stripTag(name, [team]), league || "", true) : null;
+      return pre && pre.model ? pre.model.rating(LAB.playerKey(name, [team], team), league || "", true) : null;
     },
     matchProb: (a, aTeam, b, bTeam, league) => {
       const R = state.run; if (!R) return null;
       const pre = R.results.find(r => r.id === "players");
       if (!pre || !pre.model) return null;
-      const A = a.map(n => LAB.stripTag(n, [aTeam])), B = b.map(n => LAB.stripTag(n, [bTeam]));
+      const A = a.map(n => LAB.playerKey(n, [aTeam], aTeam)), B = b.map(n => LAB.playerKey(n, [bTeam], bTeam));
       const p1 = pre.model.predict({ blue: A, red: B, league: league || "" }, true);
       const p2 = pre.model.predict({ blue: B, red: A, league: league || "" }, true);
       return (p1 + (1 - p2)) / 2;
@@ -44388,7 +44689,7 @@ let _rvCache = null;
       const R = state.run; if (!R) return null;
       const pre = R.results.find(r => r.id === "players");
       if (!pre || !pre.model) return null;
-      return pre.model.strength(names.map(n => LAB.stripTag(n, [team])), league || "", true);
+      return pre.model.strength(names.map(n => LAB.playerKey(n, [team], team)), league || "", true);
     },
     // How sure the player model is of one player's rating, as a variance. Rough:
     // each game he played adds information (the logistic model's own measure,
@@ -44412,7 +44713,7 @@ let _rvCache = null;
         const prior = est.length >= 20 ? est.reduce((a, b) => a + (b - mean) ** 2, 0) / (est.length - 1) : 0.25;
         _rvCache = { run: R, info, prior };
       }
-      const k = LAB.stripTag(name, [team]);
+      const k = LAB.playerKey(name, [team], team);
       return 1 / (1 / _rvCache.prior + (_rvCache.info.get(k) || 0));
     },
     refresh: () => { lastSig = ""; return refresh(); },
@@ -44430,9 +44731,12 @@ let _rvCache = null;
       let lm = null; try { const lf = laneSwitch(R); if (lf && lf.on) lm = (R.results.find(r => r.id === "players_lanes") || {}).model || null; } catch (e) {}
       const rr = m => { if (!lm || !lm.beta) return m.r; const out = new Map(m.r); for (const [k, v] of out) out.set(k, v + lm.beta / m.scale * lm.form(k)); return out; };
       const pr = m => ({ r: obj(rr(m)), lm: obj(m.lm), side: r4(m.side), scale: m.scale, newbie: m.newbie });
+      // Names merged into one player (who's-who) still find his rating on the
+      // recorder, which looks players up by the name the live feed shows.
+      const alias = x => { try { for (const [h, k] of LAB.identityAliases()) if (!(h in x.r) && k in x.r) x.r[h] = x.r[k]; } catch (e) {} return x; };
       return { at: Date.now(), games: R.results.length ? (pre.games || []).length : 0, intl: [...LAB.INTERNATIONAL],
         lanes: lm ? { on: true, beta: r4(lm.beta) } : { on: false },
-        players: pr(pre.model), champs: { base: pr(post.model.base), c: obj(post.model.c), wc: post.model.wc } };
+        players: alias(pr(pre.model)), champs: { base: alias(pr(post.model.base)), c: obj(post.model.c), wc: post.model.wc } };
     },
   };
 })();
