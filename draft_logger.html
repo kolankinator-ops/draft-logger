@@ -2436,6 +2436,10 @@ details.mp-old>summary span{font-size:11px}
       It reuses the polling already happening, so it adds no network traffic.</p>
     <div id="states-panel"></div>
   </div>
+  <div class="card" style="margin-bottom:14px;" id="season-lock-card">
+    <div class="card-title">🗓 Last season</div>
+    <div id="season-lock"></div>
+  </div>
   <div class="card" style="margin-bottom:14px;">
     <div class="card-title">🔎 Data health</div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">
@@ -2882,7 +2886,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.31-b348";
+const BUILD_VERSION = "2026.12.31-b349";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -3269,16 +3273,39 @@ function seasonOf(e) {
 }
 function isPreseason(e) { return !!e && !e.isStandaloneBet && seasonOf(e).pre; }
 // Seasons you can still edit games in (rankings, tags, closeness, corrections).
-// The current season, plus the one before it through the preseason: 2026 stays
-// editable until the first official 2027 LCK, LPL, LEC or LCS game, then locks
-// itself. Older seasons are a read-only record.
-let _fesAt = "", _fesVal = 2026, _fesToday = "";   // _fesToday: a fixed day, for the build check only
+// The current season, plus the one before it until you lock it in Settings (so a
+// rewatch can carry on into the new season). Seasons before 2026 are a read-only
+// record. Money isn't covered here: past years' bets and bankroll stay closed.
+const SEASON_LOCK_KEY = "draftlogger_season_locks_v1";   // synced: { "2026": true } once you've locked it
+let _fesAt = "", _fesVal = 2026, _fesToday = "", _fesLocks = null;   // _fesToday / _fesLocks: fixed values, for the build check only
+function seasonLocksRaw() { return _fesLocks != null ? JSON.stringify(_fesLocks) : (localStorage.getItem(SEASON_LOCK_KEY) || "{}"); }
+function seasonLocked(y) { try { return !!(JSON.parse(seasonLocksRaw()) || {})[String(y)]; } catch (e) { return false; } }
+// The season today belongs to (a preseason day counts as the coming season).
+function currentSeason() { try { const t = seasonOf({ date: _fesToday || localDateStr() }); return (t && t.season) || Number((_fesToday || localDateStr()).slice(0, 4)); } catch (e) { return Number(localDateStr().slice(0, 4)); } }
 function firstEditableSeason() {
   // Your own calendar day (the UTC one turned into 2027 at 7 PM on New Year's Eve).
-  const today = _fesToday || localDateStr(), key = today + "|" + _allGamesKey;
+  const today = _fesToday || localDateStr(), key = today + "|" + _allGamesKey + "|" + seasonLocksRaw();
   if (_fesAt === key) return _fesVal;
-  try { const t = seasonOf({ date: today }); if (t && t.season) _fesVal = Math.max(2026, t.pre ? t.season - 1 : t.season); } catch (e) {}
+  try { const cur = currentSeason(); if (cur) _fesVal = Math.max(2026, seasonLocked(cur - 1) ? cur : cur - 1); } catch (e) {}
   _fesAt = key; return _fesVal;
+}
+// Settings: lock (or reopen) last season once your rewatch is done.
+function seasonLockCardHtml() {
+  const prev = currentSeason() - 1; if (!(prev >= 2026)) return "";
+  const locked = seasonLocked(prev);
+  return `<div style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6;">${locked
+      ? `${prev} is locked: its games are a read-only record in Match history.`
+      : `${prev} games stay editable in Match history (ranks, closeness, tags, First Selection, pick order, fixes) until you lock them. ${prev} bets and money are read-only either way.`}</div>
+    <button class="btn ${locked ? "btn-ghost" : "btn-primary"}" style="width:100%;" onclick="setSeasonLock(${prev}, ${!locked})">${locked ? `Reopen ${prev}` : `${prev} rewatch done \u2014 lock ${prev}`}</button>`;
+}
+function renderSeasonLockCard() { const el = document.getElementById("season-lock"); if (el) el.innerHTML = seasonLockCardHtml(); const card = document.getElementById("season-lock-card"); if (card) card.style.display = el && el.innerHTML ? "" : "none"; }
+function setSeasonLock(y, on) {
+  let m = {}; try { m = JSON.parse(localStorage.getItem(SEASON_LOCK_KEY) || "{}") || {}; } catch (e) {}
+  if (on) m[String(y)] = true; else delete m[String(y)];
+  localStorage.setItem(SEASON_LOCK_KEY, JSON.stringify(m)); _fesAt = "";
+  try { requestSync(); } catch (e) {}
+  renderSeasonLockCard();
+  try { if (document.getElementById("screen-mhistory")?.classList.contains("active")) renderMatchHistory(); } catch (e) {}
 }
 function seasonEditable(e) { const s = seasonOf(e).season; return !s || s >= firstEditableSeason(); }
 // Every game, preseason included: for Match history and finding a game by id.
@@ -33289,7 +33316,8 @@ function syncSettingsKeys() {
     scheduleView:    SCHED_VIEW_KEY,
     notifications:   NOTIF_KEY,
     coaches:         COACH_KEY,
-    removedGames:    REMOVED_KEY
+    removedGames:    REMOVED_KEY,
+    seasonLocks:     SEASON_LOCK_KEY
   };
 }
 
@@ -41346,7 +41374,7 @@ function show(screen) {
         loadAlerts();
       } catch(e) {}
     }
-    if (screen === "settings")  { try { updateErrorBadge(); renderStatesPanel(); } catch(e) {} updateSyncConnectedUI(); loadGitHubConfig(); renderManualScheduleList(); renderNotifSettings(); renderBulkLeagueChecks(); loadBankrollSettingsUI(); renderAliasList(); try { renderSyncQueue(); renderSettingsPanels(); } catch(e) {} loadAutoLogSettingsUI(); renderPnLSummary(); renderStreamsList(); try { renderBuildChecks(); } catch(e) {} try { renderOddsStatus(); } catch(e) {} }
+    if (screen === "settings")  { try { updateErrorBadge(); renderStatesPanel(); renderSeasonLockCard(); } catch(e) {} updateSyncConnectedUI(); loadGitHubConfig(); renderManualScheduleList(); renderNotifSettings(); renderBulkLeagueChecks(); loadBankrollSettingsUI(); renderAliasList(); try { renderSyncQueue(); renderSettingsPanels(); } catch(e) {} loadAutoLogSettingsUI(); renderPnLSummary(); renderStreamsList(); try { renderBuildChecks(); } catch(e) {} try { renderOddsStatus(); } catch(e) {} }
   } catch(e) {
     console.error("Error rendering screen", screen, ":", e);
   }
@@ -41678,15 +41706,16 @@ function _checkCases() {
                 ["2026", "2026", "2027p", "2027p", "2027p", "2027", "2026p", "2026p", "2025", "2025"]);
     } finally { _seasonBounds = keep; }
   });
-  t("Past seasons before 2026 are read-only; 2026 stays open through the preseason", () => {
-    // Fixed seasons and fixed days: the answer mustn't depend on this device's
-    // games or on today's date.
-    const keep = _seasonBounds, keepDay = _fesToday;
+  t("Past seasons before 2026 are read-only; last season stays open until you lock it", () => {
+    // Fixed seasons, days and locks: the answer mustn't depend on this device's
+    // games, today's date or what you've locked.
+    const keep = _seasonBounds, keepDay = _fesToday, keepLocks = _fesLocks;
     _seasonBounds = computeSeasonBounds([{ date: "2025-11-02", league: "Worlds" }, { date: "2026-01-14", league: "LCK" }, { date: "2026-11-14", league: "Worlds" }, { date: "2027-01-16", league: "LCK" }]);
     try {
-      const at = day => { _fesToday = day; _fesAt = ""; return ["2025-06-01", "2026-06-01", "2027-06-01"].map(d => seasonEditable({ date: d, league: "LCK" })); };
-      return eq([at("2026-12-31"), at("2027-01-05"), at("2027-01-20")], [[false, true, true], [false, true, true], [false, false, true]]);
-    } finally { _seasonBounds = keep; _fesToday = keepDay; _fesAt = ""; }
+      const at = (day, locks) => { _fesToday = day; _fesLocks = locks || {}; _fesAt = ""; return ["2025-06-01", "2026-06-01", "2027-06-01"].map(d => seasonEditable({ date: d, league: "LCK" })); };
+      return eq([at("2026-12-31"), at("2027-01-05"), at("2027-01-20"), at("2027-01-20", { 2026: true }), at("2027-01-05", { 2026: true }), at("2026-06-01", { 2026: true })],
+                [[false, true, true], [false, true, true], [false, true, true], [false, false, true], [false, false, true], [false, true, true]]);
+    } finally { _seasonBounds = keep; _fesToday = keepDay; _fesLocks = keepLocks; _fesAt = ""; }
   });
   t("Champion data ages: last season's games count half", () => {
     const P = ["A", "B", "C", "D", "E"], Q = ["F", "G", "H", "I", "J"];
