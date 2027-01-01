@@ -920,6 +920,7 @@ details.mp-old>summary span{font-size:11px}
     <select id="mh-need" onchange="renderMatchHistory()" title="Rewatch: series with a game still missing ranks, closeness or First Selection" style="font-size:12px;padding:6px 9px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;">
       <option value="">All games</option>
       <option value="need">Needs your input</option>
+      <option value="ranks">Players not rated</option>
       <option value="check">Check these</option>
       <option value="order">No pick order</option>
     </select>
@@ -2881,7 +2882,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.31-b345";
+const BUILD_VERSION = "2026.12.31-b348";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -3271,9 +3272,10 @@ function isPreseason(e) { return !!e && !e.isStandaloneBet && seasonOf(e).pre; }
 // The current season, plus the one before it through the preseason: 2026 stays
 // editable until the first official 2027 LCK, LPL, LEC or LCS game, then locks
 // itself. Older seasons are a read-only record.
-let _fesAt = "", _fesVal = 2026;
+let _fesAt = "", _fesVal = 2026, _fesToday = "";   // _fesToday: a fixed day, for the build check only
 function firstEditableSeason() {
-  const today = new Date().toISOString().slice(0, 10), key = today + "|" + _allGamesKey;
+  // Your own calendar day (the UTC one turned into 2027 at 7 PM on New Year's Eve).
+  const today = _fesToday || localDateStr(), key = today + "|" + _allGamesKey;
   if (_fesAt === key) return _fesVal;
   try { const t = seasonOf({ date: today }); if (t && t.season) _fesVal = Math.max(2026, t.pre ? t.season - 1 : t.season); } catch (e) {}
   _fesAt = key; return _fesVal;
@@ -4470,6 +4472,7 @@ function ldFearless() {
 // one step from the board as it stands (this game's bans and picks, and what
 // fearless locks out), each of the best few options played out to the end.
 let _ldNext = null;
+const LD_ROLE_TRY = 3;
 function ldModelNext() {
   const k = _ld.seq.length;
   if (!_ld.f || k >= DRAFT_SEQ.length || !window.labApi || !labApi.ready()) return null;
@@ -4478,14 +4481,28 @@ function ldModelNext() {
   const key = [ldTeam("blue"), ldTeam("red"), _ld.f, _ld.seq.join(","), flSig(fl.locked), pickedChamps.blue.join(","), pickedChamps.red.join(","), labApi.runStamp ? labApi.runStamp() : ""].join("|");
   if (_ldNext && _ldNext.key === key) return _ldNext.r;
   const today = localDateStr(), R = ldRolePools() || [];
-  const ctx = { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, roleLists: [0, 1, 2, 3, 4].map(i => rolePoolOf(R, i, today).slice()), date: today, z0: 0 };
+  const ctx = { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, roleLists: [0, 1, 2, 3, 4].map(i => rolePoolOf(R, i, today).slice()),
+    ansLists: [0, 1, 2, 3, 4].map(i => rolePoolLately(R, i, today).slice()), date: today, z0: 0 };
   const st = { champs: { blue: pickedChamps.blue.map(K), red: pickedChamps.red.map(K) },
     out: new Set([..._ld.seq.filter(Boolean), ...fl.locked].map(K).filter(Boolean)), z: 0 };
   const kind = DRAFT_SEQ[k][1], side = ldSideOf(k);
-  const cands = kind === "pick" ? engCands(ctx, st, side) : engCands(ctx, st, engOpp(side));
-  const tried = cands.slice(0, ENG_TOP).map(x => { const t = engClone(st); engApply(ctx, t, side, kind, x); const z = engPlayout(ctx, t, k + 1, _ld.f); return { ...x, end: side === "blue" ? z : -z }; })
-    .sort((a, b) => b.end - a.end);
-  const r = tried.length ? { kind, side, best: tried[0], alts: tried.slice(1, 3) } : null;
+  const play = x => { const t = engClone(st); engApply(ctx, t, side, kind, x); const z = engPlayout(ctx, t, k + 1, _ld.f); return { ...x, end: side === "blue" ? z : -z }; };
+  let r = null;
+  if (kind === "pick") {
+    // Whatever role the side goes for: the model's pick there (its best few
+    // options in that role, each played out to the end of the draft).
+    const rows = [];
+    for (let i = 0; i < 5; i++) {
+      if (st.champs[side][i]) continue;
+      const tried = engCands({ ...ctx, onlyRoles: new Set([i]) }, st, side).slice(0, LD_ROLE_TRY).map(play).sort((a, b) => b.end - a.end);
+      if (tried.length) rows.push(tried[0]);
+    }
+    rows.sort((a, b) => b.end - a.end);
+    r = rows.length ? { kind, side, best: rows[0], rows } : null;
+  } else {
+    const tried = engCands(ctx, st, engOpp(side)).slice(0, ENG_TOP).map(play).sort((a, b) => b.end - a.end);
+    r = tried.length ? { kind, side, best: tried[0], alts: tried.slice(1, 3) } : null;
+  }
   _ldNext = { key, r };
   return r;
 }
@@ -4563,7 +4580,8 @@ function ldRender() {
       let mn = null; try { mn = ldModelNext(); } catch (e) {}
       const RN = ["top", "jungle", "mid", "bot", "support"];
       h += `<div style="font-size:11.5px;margin:6px 0 5px;">Next: <b style="color:${col(sd)};">${esc(sd === "blue" ? bt : rt)}</b> ${kind} ${nth}</div>`;
-      if (mn && mn.best) h += `<div style="font-size:11.5px;margin:-2px 0 5px;">Model's ${mn.kind}: <b>${esc(engName(mn.best.c))}</b>${mn.kind === "pick" ? ` (${RN[mn.best.i]})` : ""}${mn.alts.length ? ` <span style="color:var(--muted);">\u2014 then ${mn.alts.map(x => esc(engName(x.c)) + (mn.kind === "pick" ? ` (${RN[x.i]})` : "")).join(", ")}</span>` : ""}</div>`;
+      if (mn && mn.best && mn.rows) h += `<div style="font-size:11.5px;margin:-2px 0 5px;line-height:1.5;">Model's pick: ${mn.rows.map(x => `<b>${esc(engName(x.c))}</b> <span style="color:var(--muted);">${RN[x.i]}</span>`).join(" \u00B7 ")}</div>`;
+      else if (mn && mn.best) h += `<div style="font-size:11.5px;margin:-2px 0 5px;">Model's ${mn.kind}: <b>${esc(engName(mn.best.c))}</b>${mn.alts && mn.alts.length ? ` <span style="color:var(--muted);">\u2014 then ${mn.alts.map(x => esc(engName(x.c))).join(", ")}</span>` : ""}</div>`;
       h += `
         <div style="display:flex;gap:6px;margin-bottom:5px;"><input placeholder="Search a champion" value="${esc(_ld.q || "")}" oninput="ldSearch(this.value)" style="flex:1;font-size:12px;padding:5px 8px;">
         ${kind === "ban" ? `<button class="btn btn-ghost" style="font-size:11px;padding:3px 10px;" onclick="ldTap(null)">Skip</button>` : ""}</div>
@@ -9796,6 +9814,13 @@ function mhGames() {
   // Rewatch queue: keep whole series where any game still needs something.
   const need = (document.getElementById("mh-need") || {}).value || "";
   if (need === "order") return mhOrder(out.filter(row => orderMissing(row.e)));
+  if (need === "ranks") {
+    // Whole series where a game still has players without your rank (closeness
+    // and First Selection don't count here).
+    const reviews = loadReviews(), want = new Set();
+    for (const row of out) { const e = row.e; if (seasonEditable(e) && (e.actualWinner === "blue" || e.actualWinner === "red") && Object.keys(reviews[e.id] || {}).length < 10) want.add(row.seriesKey); }
+    return mhOrder(out.filter(r => want.has(r.seriesKey)));
+  }
   if (need === "check") {
     // Only the games themselves: a result worked out rather than read, or First Selection not tapped.
     const ctx = { fs: loadFirstSel(), fsc: loadFsChoice() };
@@ -9915,8 +9940,8 @@ function mhSummerNoteHtml() {
   const fmt = d => new Date(d + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" });
   const lg = mhLeague(), per = _spCache.per.filter(x => !lg || x.league === lg);
   const missing = lg ? [] : ["LCK", "LPL", "LEC"].filter(L => !_spCache.per.some(x => x.league === L));
-  const needOn = (document.getElementById("mh-need") || {}).value === "need";
-  return `<div class="tiny muted" style="margin-bottom:8px;line-height:1.6;">Summer playoffs ${_spCache.year}: ${per.map(x => `${drEsc(x.league)} ${x.n} game${x.n === 1 ? "" : "s"} (${fmt(x.from)}\u2013${fmt(x.to)})`).join(" \u00B7 ")}.${missing.length ? ` No playoff games found for ${missing.join(", ")}: their games here aren't marked as playoffs.` : ""}${needOn ? "" : ` Pick "Needs your input" above to see only the ones you haven't rated.`}</div>`;
+  const needOn = ["need", "ranks"].includes((document.getElementById("mh-need") || {}).value);
+  return `<div class="tiny muted" style="margin-bottom:8px;line-height:1.6;">Summer playoffs ${_spCache.year}: ${per.map(x => `${drEsc(x.league)} ${x.n} game${x.n === 1 ? "" : "s"} (${fmt(x.from)}\u2013${fmt(x.to)})`).join(" \u00B7 ")}.${missing.length ? ` No playoff games found for ${missing.join(", ")}: their games here aren't marked as playoffs.` : ""}${needOn ? "" : ` Pick "Players not rated" above to see only the ones you haven't rated.`}</div>`;
 }
 function mhRangeCutoff(seasonPick) {
   const rsel = document.getElementById("mh-range"), from = document.getElementById("mh-from");
@@ -11069,7 +11094,8 @@ function mhDraftModelFor(e) {
 // much (win chance, played out) that beats what was done. null: can't tell.
 function mhShouldHave(e, ed, i, M) {
   const v = ed.seq[i]; if (!v || !ed.f) return null;
-  const ck = [e.id, ed.f, ed.seq.slice(0, i + 1).join(","), M.key].join("|");
+  const fx = ed.flex || new Set(loadFlex()[e.id] || []);
+  const ck = [e.id, ed.f, ed.seq.slice(0, i + 1).join(","), M.key, fx.has(v) ? "flex" : ""].join("|");
   if (_mhShould.has(ck)) return _mhShould.get(ck);
   const K = LAB.champKey, F = ed.f, S = engOpp(F), sideOf = j => DRAFT_SEQ[j][0] === "F" ? F : S, d = String(e.date || "").slice(0, 10);
   const roleOf = (sd, k) => (e.champions?.[sd] || []).findIndex(c => normChamp(c) === k);
@@ -11096,7 +11122,12 @@ function mhShouldHave(e, ed, i, M) {
   if (kind === "pick") {
     const r = roleOf(side, v);
     if (r >= 0) {
-      const cands = engCands(ctx, st, side, { i: r, c: act }).filter((x, j) => j < ENG_TOP || x.keep);
+      // The same role as the pick (a top laner: which top laner). A pick you
+      // marked flex is compared across the roles that champion is really played
+      // in that were still open.
+      const rs = new Set([r]);
+      if (fx.has(v)) for (const x of champRealRoles(v)) if (!st.champs[side][x]) rs.add(x);
+      const cands = engCands({ ...ctx, onlyRoles: rs, top: MARK_TOP }, st, side, { i: r, c: act }).filter((x, j) => j < ENG_TOP || x.keep);
       const vals = cands.map(x => ({ x, p: end(x) })), mine = vals.find(y => y.x.c === act && y.x.i === r);
       const best = vals.reduce((a, b) => (b.p > a.p ? b : a), vals[0]);
       if (mine && best) res = best.x.c === act ? { agree: true, kind } : { gap: best.p - mine.p, c: best.x.c, i: best.x.i, kind };
@@ -14474,8 +14505,8 @@ function dsCtxFor(M, reads, A, B) {
   // Options at each step: the champions played in that role across the leagues
   // lately, the same as the model's marks. Never a player's own pool: how often
   // a player has played a champion isn't taken as being better on it.
-  const R = ldRolePools() || [], roleLists = [0, 1, 2, 3, 4].map(i => rolePoolOf(R, i, today).slice());
-  return { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, roleLists, players: { blue: ra.players, red: rb.players }, date: today,
+  const R = ldRolePools() || [], roleLists = [0, 1, 2, 3, 4].map(i => rolePoolOf(R, i, today).slice()), ansLists = [0, 1, 2, 3, 4].map(i => rolePoolLately(R, i, today).slice());
+  return { E: { addZ: (ch, sd, i, c) => M.addZ(ch, sd, i, c) }, roleLists, ansLists, players: { blue: ra.players, red: rb.players }, date: today,
     z0: reads ? 0 : engLogit(M.base.predict(g)), unavailable };
 }
 async function draftSearchGo() {
@@ -14787,6 +14818,7 @@ const ROLE_HALF_DAYS = 60, MARK_TOP = 12, MARK_OPP = 6;
 function rolePoolAdd(R, g) {
   if (!g || !g.champs) return;
   const t = Date.parse(g.date); if (!isFinite(t)) return;
+  R._c = null;   // the lists read from these pools are worked out again
   for (const side of ["blue", "red"]) for (let i = 0; i < 5; i++) {
     const c = g.champs[side][i]; if (!c) continue;
     const m = R[i] || (R[i] = new Map()), x = m.get(c);
@@ -14794,14 +14826,37 @@ function rolePoolAdd(R, g) {
     else { x.w = x.w * Math.pow(0.5, Math.max(0, t - x.t) / (ROLE_HALF_DAYS * 864e5)) + 1; x.t = Math.max(x.t, t); }
   }
 }
-function rolePoolOf(R, i, date) {
+function rolePoolW(R, i, date) {
   const m = R[i]; if (!m) return [];
-  const key = i + "|" + date;
-  if (R._c && R._c.key === key) return R._c.list;
-  const t = Date.parse(date), cut = t - 400 * 864e5;
-  const list = [...m].filter(([, x]) => x.t >= cut).map(([c, x]) => [c, x.w * Math.pow(0.5, Math.max(0, t - x.t) / (ROLE_HALF_DAYS * 864e5))]).sort((a, b) => b[1] - a[1]).map(([c]) => c);
-  R._c = { key, list };
-  return list;
+  // One list per role and date (the old single slot was redone every time the
+  // roles alternated, which they do on every step of a playout).
+  if (!R._c || R._c.date !== date) R._c = { date, by: new Map() };
+  let w = R._c.by.get(i);
+  if (!w) {
+    const t = Date.parse(date), cut = t - 400 * 864e5;
+    w = [...m].filter(([, x]) => x.t >= cut).map(([c, x]) => [c, x.w * Math.pow(0.5, Math.max(0, t - x.t) / (ROLE_HALF_DAYS * 864e5))]).sort((a, b) => b[1] - a[1]);
+    R._c.by.set(i, w);
+  }
+  return w;
+}
+function rolePoolOf(R, i, date) {
+  const w = rolePoolW(R, i, date); if (!w.length) return [];
+  if (!w.list) w.list = w.map(([c]) => c);
+  return w.list;
+}
+// The other side's possible answers in a role: every champion played there
+// lately (at least one recent game's worth, counting older games for less, as
+// the role lists do), the most-played first, up to ENG_ANS_MAX.
+const ENG_ANS_W = 1, ENG_ANS_MAX = 20;
+function rolePoolLately(R, i, date) {
+  const w = rolePoolW(R, i, date); if (!w.length) return [];
+  if (!w.lately) w.lately = w.filter(([, x]) => x >= ENG_ANS_W).slice(0, ENG_ANS_MAX).map(([c]) => c);
+  return w.lately;
+}
+function engAnswerOpts(ctx, side, i) {
+  if (ctx.ansLists) return ctx.ansLists[i] || [];
+  if (ctx.roles) return rolePoolLately(ctx.roles, i, ctx.date);
+  return engOptions(ctx, side, i).slice(0, ctx.opp || ENG_OPP);
 }
 // Options for one slot: the role's (for marks) or the player's (for the search).
 function engOptions(ctx, side, i) { return ctx.roleLists ? ctx.roleLists[i] : ctx.roles ? rolePoolOf(ctx.roles, i, ctx.date) : poolOf(ctx.pools, ctx.players[side][i], i, ctx.date); }
@@ -14811,12 +14866,14 @@ function poolOf(pools, pl, i, date) {
   return [...P[i]].filter(([, x]) => x.last >= cut).sort((a, b) => b[1].n - a[1].n).map(([c]) => c);
 }
 // What putting c in side's slot i is worth (blue log-odds), after the other
-// side's best answer in that role if that role is still open on their side.
+// side's best answer in that role if that role is still open on their side:
+// teams usually answer a pick they can punish right away, so a blind pick is
+// worth what's left after its best counter among everything played there lately.
 function engPickZ(ctx, st, side, i, c) {
   const ch = st.champs, o = engOpp(side);
   let z = ctx.E.addZ(ch, side, i, c);
   if (!ch[o][i]) {
-    const opts = engOptions(ctx, o, i).filter(x => !st.out.has(x) && x !== c).slice(0, ctx.opp || ENG_OPP);
+    const opts = engAnswerOpts(ctx, o, i).filter(x => !st.out.has(x) && x !== c);
     if (opts.length) {
       ch[side][i] = c;
       let w = null;
@@ -14831,7 +14888,7 @@ function engPickZ(ctx, st, side, i, c) {
 function engCands(ctx, st, side, extra) {
   const out = [];
   for (let i = 0; i < 5; i++) {
-    if (st.champs[side][i]) continue;
+    if (st.champs[side][i] || (ctx.onlyRoles && !ctx.onlyRoles.has(i))) continue;
     for (const c of engOptions(ctx, side, i).filter(c => !st.out.has(c)).slice(0, ctx.top || ENG_TOP)) out.push({ i, c });
   }
   if (extra && !out.some(x => x.i === extra.i && x.c === extra.c)) out.push({ ...extra });
@@ -14889,7 +14946,7 @@ function engName(k) {
 // Kept in this device's own database (not the small browser storage the app
 // shares with your settings); the old browser-storage copy moves over once.
 const ENGINE_MARKS_KEY = "draftlogger_engine_marks_v1";
-const ENGINE_VER = "6";   // 4: options by role, not player comfort; bans can earn !!  5: every step's plus/minus kept  6: fearless locks
+const ENGINE_VER = "7";   // 4: options by role, not player comfort; bans can earn !!  5: every step's plus/minus kept  6: fearless locks  7: answers from everything played in the role lately
 const EM_RARE_MIN = 2000;
 let _emStore = null, _emTimer = null, _emLoad = null;
 function emDb() {
@@ -41621,8 +41678,16 @@ function _checkCases() {
                 ["2026", "2026", "2027p", "2027p", "2027p", "2027", "2026p", "2026p", "2025", "2025"]);
     } finally { _seasonBounds = keep; }
   });
-  t("Past seasons before 2026 are read-only", () =>
-    eq([seasonEditable({ date: "2025-06-01", league: "LCK" }), seasonEditable({ date: "2026-06-01", league: "LCK" }), seasonEditable({ date: "2027-06-01", league: "LCK" })], [false, true, true]));
+  t("Past seasons before 2026 are read-only; 2026 stays open through the preseason", () => {
+    // Fixed seasons and fixed days: the answer mustn't depend on this device's
+    // games or on today's date.
+    const keep = _seasonBounds, keepDay = _fesToday;
+    _seasonBounds = computeSeasonBounds([{ date: "2025-11-02", league: "Worlds" }, { date: "2026-01-14", league: "LCK" }, { date: "2026-11-14", league: "Worlds" }, { date: "2027-01-16", league: "LCK" }]);
+    try {
+      const at = day => { _fesToday = day; _fesAt = ""; return ["2025-06-01", "2026-06-01", "2027-06-01"].map(d => seasonEditable({ date: d, league: "LCK" })); };
+      return eq([at("2026-12-31"), at("2027-01-05"), at("2027-01-20")], [[false, true, true], [false, true, true], [false, false, true]]);
+    } finally { _seasonBounds = keep; _fesToday = keepDay; _fesAt = ""; }
+  });
   t("Champion data ages: last season's games count half", () => {
     const P = ["A", "B", "C", "D", "E"], Q = ["F", "G", "H", "I", "J"];
     const games = [{ date: "2026-06-01", league: "LCK", actualWinner: "blue", champions: { blue: P, red: Q } },
