@@ -2886,7 +2886,7 @@ function localDateStr(d) {
 // ── Storage ──────────────────────────────────────────────────────────────────
 // Bumped on every build. Published through the existing settings sync, so a
 // device running an older file can notice that a newer one is deployed.
-const BUILD_VERSION = "2026.12.31-b349";
+const BUILD_VERSION = "2027.01.02-b350";
 // The page's build number, filled in as soon as the code starts (it used to sit
 // in the page as an old number until startup finished).
 try { const bl = document.getElementById("build-label"); if (bl) bl.textContent = BUILD_VERSION; } catch (e) {}
@@ -8339,11 +8339,12 @@ function profileFilterOptions(entries, reviews, cur) {
 }
 
 // ── Team ratings: each team's five starters' average ratings, added up ───────
-// Starters are the most-rated player in each role for that team within the
-// filter, so a sub who played twice doesn't replace the regular. Ratings are
-// your 1–10 rankings averaged over that team's games only. Shown next to the
-// team's record in the same games, so a strong rating with a weak record (or
-// the reverse) stands out.
+// Starters are the five who played most for that team within the filter, rated
+// or not, so a sub who played twice doesn't replace the regular. Ratings are
+// your 1–10 rankings averaged over that team's games only; a starter you haven't
+// rated counts as your average for that league and role in the same filter,
+// marked as an estimate. Shown next to the team's record in the same games, so a
+// strong rating with a weak record (or the reverse) stands out.
 let _trFilter = null;
 function teamRatingsData(f) {
   // Every game in the filter counts for the record; games you've ranked
@@ -8380,25 +8381,36 @@ function teamRatingsData(f) {
       if (isRated) t.rated++;
     }
   }
+  // Your averages by league and role in this filter, for starters you haven't rated.
+  const lgOf = t => { const x = Object.entries(t.leagues).sort((a, b) => b[1] - a[1])[0]; return x ? x[0] : null; };
+  const acc = {}, addA = (k, v) => { const a = acc[k] || (acc[k] = { s: 0, n: 0 }); a.s += v; a.n++; };
+  for (const t of teams.values()) {
+    const L = lgOf(t);
+    for (const role of PROFILE_ROLES.slice(0, 5)) for (const p of Object.values(t.roles[role] || {})) { const v = p.sum / p.w; if (L) addA(L + "|" + role, v); addA("|" + role, v); addA("|", v); }
+  }
+  const avgA = k => acc[k] && acc[k].n >= EST_MIN_RATED ? acc[k].s / acc[k].n : null;
+  const estOf = (L, role) => { const a = L ? avgA(L + "|" + role) : null; if (a != null) return { avg: a, lg: L, ro: role };
+    const b = avgA("|" + role); if (b != null) return { avg: b, lg: null, ro: role }; const c = avgA("|"); return c != null ? { avg: c, lg: null, ro: null } : null; };
   const out = [];
   for (const t of teams.values()) {
-    const starters = [], subs = [];
-    for (const role of PROFILE_ROLES.slice(0, 5)) {
-      const ps = Object.values(t.roles[role] || {}).sort((a, b) => b.n - a.n);
-      if (ps[0]) starters.push({ role, ...ps[0], avg: ps[0].sum / ps[0].w });
-      ps.slice(1).forEach(p => subs.push({ role, ...p, avg: p.sum / p.w }));
-    }
-    // The five who played most often, for the model.
+    // The five who played most often: the starters, and the model's lineup.
     const lineup = PROFILE_ROLES.slice(0, 5).map(role => { const m = t.raw[role]; return m ? [...m.entries()].sort((a, b) => b[1] - a[1])[0][0] : null; });
-    const league = Object.entries(t.leagues).sort((a, b) => b[1] - a[1])[0];
-    const total = starters.reduce((s, p) => s + p.avg, 0);
-    out.push({ ...t, starters, subs, lineup, league: league ? league[0] : null, total, full: starters.length === 5,
+    const league = lgOf(t);
+    const starters = [], subs = [];
+    PROFILE_ROLES.slice(0, 5).forEach((role, i) => {
+      const byRole = t.roles[role] || {}, cn = lineup[i] ? canonPlayer(lineup[i]) : null, mine = cn ? byRole[cn] : null;
+      if (mine) starters.push({ role, ...mine, avg: mine.sum / mine.w });
+      else if (cn) { const e = estOf(league, role); if (e) starters.push({ role, name: cn, sum: 0, w: 0, n: 0, avg: e.avg, est: e }); }
+      Object.values(byRole).filter(p => p.name !== cn).forEach(p => subs.push({ role, ...p, avg: p.sum / p.w }));
+    });
+    const total = starters.reduce((s, p) => s + p.avg, 0), nEst = starters.filter(p => p.est).length;
+    out.push({ ...t, starters, subs, lineup, league, total, nEst, full: starters.length === 5,
                pct: (t.w + t.l) ? t.w / (t.w + t.l) : 0 });
   }
   // Standings order: win rate, then wins minus losses, then games played.
   out.sort((a, b) => b.pct - a.pct || (b.w - b.l) - (a.w - a.l) || b.games - a.games);
   out.forEach((t, i) => { t.recRank = i + 1; });
-  const rated = out.filter(t => t.rated >= 2 && t.starters.length).sort((a, b) => (b.full - a.full) || b.total - a.total);
+  const rated = out.filter(t => t.rated >= 2 && t.starters.some(p => !p.est)).sort((a, b) => (b.full - a.full) || b.total - a.total);
   rated.forEach((t, i) => { t.myRank = i + 1; });
   // The Model Lab's player model: each team's five as the model rates them.
   let modelReady = false;
@@ -8447,12 +8459,13 @@ function renderTeamRatings() {
         <span style="color:var(--muted);font-size:11px;">${t.recRank}</span>
         <span style="min-width:0;"><b>${esc(teamDisplay(t.key, t.key))}</b>
           <span style="font-size:11px;"><span style="color:var(--green);">${t.w}</span>–<span style="color:#ff4d5e;">${t.l}</span></span></span>
-        <span class="tr-num">${t.myRank ? `<b>${t.total.toFixed(1)}</b> ${myFlag(t)}<i>${t.full ? "#" + t.myRank + " of " + nRated : t.starters.length + " of 5 rated"}</i>` : `<i>not rated</i>`}</span>
+        <span class="tr-num">${t.myRank ? `<b>${t.total.toFixed(1)}</b> ${myFlag(t)}<i>${t.full ? "#" + t.myRank + " of " + nRated : t.starters.length + " of 5"}${t.nEst ? ` \u00B7 ${t.nEst} est.` : ""}</i>` : `<i>not rated</i>`}</span>
         <span class="tr-num">${t.modelRank ? `<b>#${t.modelRank}</b> ${mdFlag(t)}<i>of ${nModel}</i>` : `<i>${rows.modelReady ? "—" : "loading"}</i>`}</span>
       </summary>
       <div style="padding:4px 0 6px 26px;font-size:12px;line-height:1.8;">
         ${t.starters.length ? t.starters.map(p => `<div style="display:flex;justify-content:space-between;gap:8px;"><span><span style="color:var(--muted);display:inline-block;width:32px;">${lab(p.role)}</span>${esc(p.name)}</span>
-          <span style="font-variant-numeric:tabular-nums;"><b style="color:${col(p.avg)};">${p.avg.toFixed(2)}</b> <span style="color:var(--muted);font-size:11px;">· ${p.n}g</span></span></div>`).join("")
+          ${p.est ? `<span style="font-variant-numeric:tabular-nums;" title="You haven't rated him in these games: counted as ${esc(estLabel(p.est))} until you do"><i style="color:var(--muted);">~${p.avg.toFixed(2)}</i> <span style="color:var(--muted);font-size:11px;">· not rated</span></span>`
+            : `<span style="font-variant-numeric:tabular-nums;"><b style="color:${col(p.avg)};">${p.avg.toFixed(2)}</b> <span style="color:var(--muted);font-size:11px;">· ${p.n}g</span></span>`}</div>`).join("")
           : t.lineup.filter(Boolean).map((n, i) => `<div><span style="color:var(--muted);display:inline-block;width:32px;">${lab(PROFILE_ROLES[i])}</span>${esc(canonPlayer(n))}</div>`).join("")}
         ${t.subs.length ? `<div style="color:var(--muted);font-size:11px;margin-top:2px;">Also played: ${t.subs.map(p => `${esc(p.name)} (${lab(p.role)}, ${p.avg.toFixed(1)} · ${p.n}g)`).join(", ")} — not counted</div>` : ""}
         ${coach ? `<div style="color:var(--muted);font-size:11px;">Coach: ${esc(coach)}</div>` : ""}
@@ -22429,6 +22442,38 @@ function rosterRatingIn(base, n, role) {
   return { ...rt, avg, n: k, swap: { from: rt.main, oldAvg: old.avg, games: k } };
 }
 
+// A player you haven't rated yet counts in team totals as your average for his
+// league and role (the players you have rated there, each once), marked as an
+// estimate until you rate him. Falls back to your average for the role across
+// leagues, then to all your ratings. Only team totals use it: percentiles,
+// awards, WAR and the you-vs-model comparisons stay on your real ratings.
+const EST_MIN_RATED = 3;   // rated players needed before an average counts as yours
+function rosterPlayerLeague(base, n) { const p = n ? base.players.get(rosterPid(n)) : null; return p && base.teams[p.team] ? base.teams[p.team].league : null; }
+function rosterRoleAverages(base) {
+  if (base._avg) return base._avg;
+  const acc = {}, add = (k, v) => { const a = acc[k] || (acc[k] = { s: 0, n: 0 }); a.s += v; a.n++; };
+  for (const [pid, rt] of base.ratings) {
+    const p = base.players.get(pid), lg = p && base.teams[p.team] ? base.teams[p.team].league : null;
+    for (const [ro, x] of Object.entries(rt.byRole || {})) { if (lg) add(lg + "|" + ro, x.avg); add("|" + ro, x.avg); }
+    add("|", rt.avg);
+  }
+  const avg = k => acc[k] && acc[k].n >= EST_MIN_RATED ? acc[k].s / acc[k].n : null;
+  base._avg = { of: (lg, ro) => {
+    const a = lg ? avg(lg + "|" + ro) : null; if (a != null) return { avg: a, lg, ro };
+    const b = avg("|" + ro); if (b != null) return { avg: b, lg: null, ro };
+    const c = avg("|"); return c != null ? { avg: c, lg: null, ro: null } : null;
+  } };
+  return base._avg;
+}
+function rosterRatingOrEst(base, n, ro, lg) {
+  const x = rosterRatingIn(base, n, ro); if (x) return x;
+  if (!n || !ro || ro === "coach") return null;
+  const e = rosterRoleAverages(base).of(lg, ro);
+  return e ? { avg: e.avg, n: 0, est: e } : null;
+}
+// "your LCK mid average" / "your mid average" / "your overall average"
+function estLabel(e) { const R = { top: "top", jungle: "jungle", mid: "mid", bot: "bot", adc: "bot", bottom: "bot", support: "support" }; return `your ${e.lg ? e.lg + " " : ""}${e.ro ? (R[e.ro] || e.ro) + " " : "overall "}average`; }
+
 // ---- your 2027 rosters ----
 // Stored per season, so next offseason starts fresh from that year's lineups
 // and this year's rosters stay as they were.
@@ -22782,13 +22827,15 @@ function rosterWhatIfOut() {
   const roleOfPlayer = n => { const p = base.players.get(rosterPid(n)); return p ? p.r : null; };
 
   // Team totals and ranks: your ratings (needs all five rated) and the model's.
-  const total = (names, adj) => { const v = names.map((n, i) => { const y = rate(n, ROSTER_ROLES[i]); return y == null ? null : y + ((adj && adj[ROSTER_ROLES[i]]) || 0); }); return v.every(x => x != null) ? v.reduce((a, b) => a + b, 0) : null; };
+  const rateE = (n, ro, k) => { const x = rosterRatingOrEst(base, n, ro, lgOfPlayer(n) || (teamOf(k) || {}).league); return x ? x : null; };
+  const total = (names, adj, k) => { const v = names.map((n, i) => { const y = rateE(n, ROSTER_ROLES[i], k); return y == null ? null : y.avg + ((adj && adj[ROSTER_ROLES[i]]) || 0); }); return v.every(x => x != null) ? v.reduce((a, b) => a + b, 0) : null; };
   const mStr = (names, k) => (lab && names.every(Boolean) ? lab.strengthOf(names, k, teamOf(k).league) : null);
   const others = active.filter(k => k !== W.key);
   const rankOf = (val, list, higher = true) => val == null ? null : 1 + list.filter(x => x != null && (higher ? x > val : x < val)).length;
   const wiNames = lineupOf(W.key);
-  const youWi = total(wiNames, W.adj), youNow = total(nowLineup);
-  const youOthers = others.map(k => ({ k, v: total(lineupOf(k)) })).filter(x => x.v != null);
+  const youWi = total(wiNames, W.adj, W.key), youNow = total(nowLineup, null, W.key);
+  const youOthers = others.map(k => ({ k, v: total(lineupOf(k), null, k) })).filter(x => x.v != null);
+  const wiEst = wiNames.filter((n, i) => n && rate(n, ROSTER_ROLES[i]) == null).length;
   const mWi = mStr(wiNames, W.key), mNow = mStr(nowLineup, W.key);
   const mOthers = others.map(k => ({ k, v: mStr(lineupOf(k), k) })).filter(x => x.v != null);
   const inLg = list => list.filter(x => teamOf(x.k).league === league).map(x => x.v);
@@ -22812,9 +22859,9 @@ function rosterWhatIfOut() {
   const rows = ROSTER_ROLES.map((ro, i) => {
     const n = wiNames[i];
     if (!n) return `<div class="ro-wi-row"><span class="ro-role">${ROSTER_ROLE_LABEL[ro]}</span><span style="color:var(--muted);">empty</span><span></span><span></span></div>`;
-    const y = rate(n, ro), a = W.adj[ro] || 0, yv = y == null ? null : y + a, m = model(n, W.key);
+    const y = rate(n, ro), a = W.adj[ro] || 0, yE = y == null ? rateE(n, ro, W.key) : null, yv = y != null ? y + a : yE ? yE.avg + a : null, m = model(n, W.key);
     const sw = (rosterRatingIn(base, n, ro) || {}).swap;
-    const yp = pct(yv, pool.you[ro]), mp = pct(m, pool.model[ro]);
+    const yp = y != null ? pct(yv, pool.you[ro]) : null, mp = pct(m, pool.model[ro]);
     const tags = [];
     const pl = lgOfPlayer(n);
     if (pl && league && pl !== league) tags.push(`from ${esc(pl)}, less certain`);
@@ -22822,12 +22869,12 @@ function rosterWhatIfOut() {
     if (sw) tags.push(`role swap \u00B7 ${sw.oldAvg.toFixed(1)} as ${(ROSTER_ROLE_LABEL[sw.from] || sw.from).toLowerCase()}${sw.games ? `, ${sw.games}g as ${(ROSTER_ROLE_LABEL[ro] || ro).toLowerCase()}` : ""}`);
     else if (usual && usual !== ro) tags.push(`new role (was ${ROSTER_ROLE_LABEL[usual] || usual})`);
     if (a) tags.push(`adjusted ${a > 0 ? "+" : ""}${a}`);
-    if (y == null) tags.push("you haven't rated him");
+    if (y == null) tags.push(yE ? `you haven't rated him \u00B7 counted as ${esc(estLabel(yE.est))}` : "you haven't rated him");
     if (W.names[ro] && rosterPid(W.names[ro]) !== rosterPid(nowLineup[i] || "")) tags.push(nowLineup[i] ? `instead of ${esc(nowLineup[i])}` : "new");
     return `<div class="ro-wi-row">
       <span class="ro-role">${ROSTER_ROLE_LABEL[ro]}</span>
       <span style="min-width:0;"><b>${esc(n)}</b>${tags.length ? `<div style="font-size:10.5px;color:${a || sw || (pl && league && pl !== league) || (usual && usual !== ro) ? "var(--yellow)" : "var(--muted)"};">${tags.join(" · ")}</div>` : ""}</span>
-      <span class="ro-wi-num">${yv != null ? `<b style="color:${col(yv)};">${yv.toFixed(1)}</b><i>${yp != null ? "pct " + yp : ""}</i>` : "<i>—</i>"}
+      <span class="ro-wi-num">${yv != null ? (y != null ? `<b style="color:${col(yv)};">${yv.toFixed(1)}</b><i>${yp != null ? "pct " + yp : ""}</i>` : `<b style="color:var(--muted);font-weight:400;font-style:italic;">~${yv.toFixed(1)}</b><i>est.</i>`) : "<i>—</i>"}
         <span style="display:flex;gap:2px;margin-top:2px;"><button class="ro-mini" onclick="rosterWhatIfAdj('${ro}',-0.5)">−</button><button class="ro-mini" onclick="rosterWhatIfAdj('${ro}',0.5)">+</button></span></span>
       <span class="ro-wi-num">${m != null ? `<b>${mp != null ? "pct " + mp : "—"}</b><i>model</i>` : "<i>—</i>"}</span></div>`;
   }).join("");
@@ -22863,7 +22910,7 @@ function rosterWhatIfOut() {
   }
   return `${rows}
     <div style="margin-top:10px;font-size:12.5px;line-height:1.7;">
-      <div><b>You:</b> ${youWi != null ? youWi.toFixed(1) + " /50" + delta(youWi, youNow) : "needs all five rated"} · ${rankLine(youWi, youOthers)}</div>
+      <div><b>You:</b> ${youWi != null ? youWi.toFixed(1) + " /50" + delta(youWi, youNow) + (wiEst ? ` <span style="color:var(--muted);">(${wiEst} unrated at your average)</span>` : "") : "needs all five in the lineup"} · ${rankLine(youWi, youOthers)}</div>
       <div><b>Model:</b> ${rankLine(mWi, mOthers)}${mWi != null && mNow != null && rankOf(mWi, mOthers.map(x => x.v)) !== rankOf(mNow, mOthers.map(x => x.v)) ? ` <span style="color:var(--muted);">(now #${rankOf(mNow, mOthers.map(x => x.v))} overall)</span>` : ""}</div>
       ${worthHtml}
     </div>${vsHtml}
@@ -22908,7 +22955,8 @@ function renderRosters() {
   const badge = st => st === "rumour" ? `<span class="ro-st ro-rumour" title="Rumoured">rumour</span>`
     : st === "confirmed" ? `<span class="ro-st ro-conf" title="Confirmed">✓</span>` : "";
   const allNames = [...base.players.values()].map(p => p.n);
-  const teamTotal = t => { const vals = ROSTER_ROLES.map(ro => t.lineup[ro] && rating(t.lineup[ro].n, ro)).filter(Boolean); return { sum: vals.reduce((a, b) => a + b.avg, 0), n: vals.length, swaps: vals.filter(v => v.swap).length }; };
+  const ratingE = (n, ro, lg) => rosterRatingOrEst(base, n, ro, rosterPlayerLeague(base, n) || lg);
+  const teamTotal = t => { const vals = ROSTER_ROLES.map(ro => t.lineup[ro] && ratingE(t.lineup[ro].n, ro, t.league)).filter(Boolean); return { sum: vals.reduce((a, b) => a + b.avg, 0), n: vals.length, swaps: vals.filter(v => v.swap).length, est: vals.filter(v => v.est).length }; };
   const cards = active.filter(k => leagueOf(k) === _rosterLeague).map(k => ({ k, t: team(k) }))
     .map(x => ({ ...x, tot: teamTotal(x.t) })).sort((a, b) => (b.tot.n - a.tot.n) || (b.tot.sum - a.tot.sum));
   const leagueList = [...new Set(Object.keys(counts).concat(Object.values(base.teams).map(t => t.league).filter(Boolean)))].sort();
@@ -22917,19 +22965,19 @@ function renderRosters() {
 
   html += `<div class="ro-grid">` + cards.map(({ k, t, tot }) => {
     const b = t.base || (t.from && base.teams[t.from.key]) || null;
-    const baseTot = b ? (() => { const v = ROSTER_ROLES.map(ro => b.lineup[ro] && rating(b.lineup[ro].n, ro)).filter(Boolean); return v.length === tot.n ? v.reduce((a, x) => a + x.avg, 0) : null; })() : null;
+    const baseTot = b ? (() => { const v = ROSTER_ROLES.map(ro => b.lineup[ro] && ratingE(b.lineup[ro].n, ro, b.league || t.league)).filter(Boolean); return v.length === tot.n ? v.reduce((a, x) => a + x.avg, 0) : null; })() : null;
     const delta = baseTot != null && tot.n === 5 ? tot.sum - baseTot : null;
     const row = (role, s) => {
       const editing = _rosterEdit && _rosterEdit.key === k && _rosterEdit.role === role;
       const was = role !== "coach" && b && b.lineup[role] && (!s || rosterPid(b.lineup[role].n) !== rosterPid(s.n)) ? b.lineup[role].n : null;
-      const rt = s && role !== "coach" ? rating(s.n, role) : null;
+      const rt = s && role !== "coach" ? rating(s.n, role) : null, rtE = s && role !== "coach" && !rt ? ratingE(s.n, role, t.league) : null;
       return `<div class="ro-row${editing ? " on" : ""}" onclick="rosterOpenEdit('${esc(k)}','${role}')">
           <span class="ro-role">${ROSTER_ROLE_LABEL[role]}</span>
           <span class="ro-name">${s ? esc(s.n) : `<span style="color:var(--muted);">—</span>`} ${s ? badge(s.st) : ""}
             ${rt && rt.swap ? `<span class="ro-st ro-rumour" title="Rated mostly in another role: his ${(ROSTER_ROLE_LABEL[rt.swap.from] || "").toLowerCase()} rating stands in at the weight of ${ROLE_SWAP_GAMES} games until you rank him here">role swap</span>` : ""}
             ${was ? `<span class="ro-was">was ${esc(was)}</span>` : ""}
             ${rt && rt.swap ? `<div class="ro-was" style="margin-left:0;">${rt.swap.oldAvg.toFixed(1)} as ${(ROSTER_ROLE_LABEL[rt.swap.from] || rt.swap.from).toLowerCase()}${rt.swap.games ? ` \u00B7 ${rt.swap.games} game${rt.swap.games === 1 ? "" : "s"} here so far` : " \u00B7 not ranked here yet"}</div>` : ""}</span>
-          <span class="ro-rt" style="color:${rt ? col(rt.avg) : "var(--muted)"};">${rt ? rt.avg.toFixed(1) : ""}</span></div>` +
+          <span class="ro-rt" style="color:${rt ? col(rt.avg) : "var(--muted)"};"${rtE ? ` title="You haven't rated him: counted as ${esc(estLabel(rtE.est))} until you do"` : ""}>${rt ? rt.avg.toFixed(1) : rtE ? `<i style="font-weight:400;">~${rtE.avg.toFixed(1)}</i>` : ""}</span></div>` +
         (editing ? `<div class="ro-edit" onclick="event.stopPropagation()">
           <input id="ro-edit-name" list="ro-names" value="${s ? esc(s.n) : ""}" placeholder="Player name" autocomplete="off" spellcheck="false">
           <select id="ro-edit-st"><option value="confirmed"${s && s.st === "confirmed" ? " selected" : ""}>Confirmed</option><option value="rumour"${!s || s.st !== "confirmed" ? " selected" : ""}>Rumoured</option></select>
@@ -22961,6 +23009,7 @@ function renderRosters() {
         <div style="min-width:0;cursor:pointer;" onclick="rosterOpenTeam('${esc(k)}')"><div style="font-size:15px;font-weight:700;">${esc(nameOf(k))} <span style="font-size:11px;color:var(--muted);font-weight:400;">✎</span></div>${fromNote}</div>
         <div style="text-align:right;flex:none;"><div style="font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;">${tot.n ? tot.sum.toFixed(1) : "—"}<span style="font-size:10px;color:var(--muted);font-weight:400;">${tot.n === 5 ? " /50" : tot.n ? ` (${tot.n} rated)` : ""}</span></div>
           ${tot.swaps ? `<div style="font-size:10.5px;color:var(--yellow);">leans on ${tot.swaps === 1 ? "a role swap" : tot.swaps + " role swaps"}</div>` : ""}
+          ${tot.est ? `<div style="font-size:10.5px;color:var(--muted);" title="Players you haven't rated count as your average for their league and role">${tot.est} unrated, at your average</div>` : ""}
           ${delta != null && Math.abs(delta) >= 0.05 ? `<div style="font-size:10.5px;color:${delta > 0 ? "var(--green)" : "#ff4d5e"};">${delta > 0 ? "+" : "−"}${Math.abs(delta).toFixed(1)} vs ${P}</div>` : ""}</div></div>
       ${teamPanel}
       ${_rosterWI && _rosterWI.key === k ? `<div class="ro-wi">
